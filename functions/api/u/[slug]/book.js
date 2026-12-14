@@ -20,22 +20,39 @@ export async function onRequestPost({ params, request, env }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(startMin) || !name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
     return json({ error: "Please fill in your name and email." }, 400);
 
-  const u = await env.DB.prepare(`SELECT u.id, u.slug, u.display_name, u.name, u.email, u.timezone, u.meeting_title,
+  const u = await env.DB.prepare(`SELECT u.id, u.slug, u.display_name, u.name, u.email, u.timezone, u.meeting_title, u.durations,
       h.meeting_location AS meeting_location
       FROM users u LEFT JOIN host_settings h ON h.user_id = u.id WHERE u.slug = ?1`).bind(params.slug).first();
   if (!u) return json({ error: "That time is no longer available." }, 404);
 
   const tz = u.timezone || "Africa/Johannesburg";
-  const clash = await env.DB.prepare(`SELECT 1 FROM bookings WHERE user_id = ?1 AND date = ?2 AND status = 'confirmed'
-      AND ?3 < start_min + duration AND start_min < ?4`).bind(u.id, date, startMin, startMin + dur).first();
-  if (clash) return json({ error: "That time is no longer available." }, 409);
-
-  const id = crypto.randomUUID();
   const start = startTs(date, startMin, tz);
-  await env.DB.prepare(`INSERT INTO bookings (id, user_id, date, start_min, duration, start_ts, guest_name, guest_email,
-      notes, status, created_at, reminders, guest_tz) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'confirmed',?10,?11,?12)`)
+  if (!Number.isFinite(start)) return json({ error: "Pick a time first." }, 400);
+  if (start <= Date.now()) return json({ error: "That time has already passed." }, 400);
+
+  // The length must be one the host actually offers.
+  let offered = [];
+  try { offered = JSON.parse(u.durations || "[30]"); } catch (e) { offered = [30]; }
+  if (!Array.isArray(offered) || !offered.length) offered = [30];
+  if (!offered.includes(dur)) return json({ error: "That meeting length is not offered." }, 400);
+
+  // The time must sit inside the host's own hours for that weekday.
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const windows = (await env.DB.prepare("SELECT start_min, end_min FROM availability WHERE user_id = ?1 AND weekday = ?2")
+    .bind(u.id, weekday).all()).results || [];
+  const fits = windows.some((w) => startMin >= w.start_min && startMin + dur <= w.end_min);
+  if (!fits) return json({ error: "That time is outside the host's hours." }, 400);
+
+  // One statement, so two guests racing for the same slot cannot both win.
+  const id = crypto.randomUUID();
+  const ins = await env.DB.prepare(`INSERT INTO bookings (id, user_id, date, start_min, duration, start_ts, guest_name, guest_email,
+      notes, status, created_at, reminders, guest_tz)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,'confirmed',?10,?11,?12
+      WHERE NOT EXISTS (SELECT 1 FROM bookings WHERE user_id = ?2 AND date = ?3 AND status = 'confirmed'
+        AND ?4 < start_min + duration AND start_min < ?13)`)
     .bind(id, u.id, date, startMin, dur, start, name, email, String(b.notes || ""), new Date().toISOString(),
-      JSON.stringify(reminders), String(b.guest_tz || "")).run();
+      JSON.stringify(reminders), String(b.guest_tz || ""), startMin + dur).run();
+  if (!ins.meta || ins.meta.changes !== 1) return json({ error: "That time is no longer available." }, 409);
 
   const hostName = u.display_name || u.name || "your host";
   const guestTzRaw = String(b.guest_tz || "");
@@ -47,6 +64,7 @@ export async function onRequestPost({ params, request, env }) {
     uid: `${id}@bookings.nahalabs.co.za`, start, end: start + dur * 60000,
     summary: `${u.meeting_title || "Meeting"} with ${hostName}`, description: b.notes || "",
     location: u.meeting_location || "", organizer: u.email || env.FROM_EMAIL, attendee: email, tz,
+    alarmMinutes: Math.min(...reminders),
   });
   const icsName = "invite.ics";
   const res = await Promise.all([

@@ -70,12 +70,15 @@ export async function onRequestPost({ params, request, env }) {
     const start = startTs(date, startMin, tz);
     await env.DB.prepare("UPDATE bookings SET date = ?2, start_min = ?3, start_ts = ?4 WHERE id = ?1")
       .bind(b.id, date, startMin, start).run();
+    // Re-arm: the old reminder marks belong to the old time.
+    await env.DB.prepare("DELETE FROM reminders_sent WHERE booking_id = ?1").bind(b.id).run();
 
     const when = whenIn(start, tz);
     const ics = buildIcs({
       uid: `${b.id}@bookings.nahalabs.co.za`, start, end: start + dur * 60000,
       summary: `${title} with ${hostName}`, description: b.notes || "",
       location: b.meeting_location || "", organizer: b.host_email || env.FROM_EMAIL, attendee: b.guest_email || "", tz,
+      alarmMinutes: Math.min(...(JSON.parse(b.reminders || "[60]").length ? JSON.parse(b.reminders || "[60]") : [60])),
     });
     const link = `${siteUrl(env)}/b/${b.id}`;
     await Promise.all([

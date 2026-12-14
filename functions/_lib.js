@@ -69,7 +69,7 @@ export async function sendMail(env, { to, subject, text, icsName, ics }) {
   return { ok: r.ok, error: r.ok ? null : (await r.text()).slice(0, 300) };
 }
 
-export function buildIcs({ uid, start, end, summary, description, location, organizer, attendee, tz }) {
+export function buildIcs({ uid, start, end, summary, description, location, organizer, attendee, tz, alarmMinutes }) {
   const fmt = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   return [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NahaLabs Bookings//EN", "CALSCALE:GREGORIAN", "METHOD:REQUEST",
@@ -78,12 +78,20 @@ export function buildIcs({ uid, start, end, summary, description, location, orga
     `DESCRIPTION:${(description || "").replace(/\n/g, "\\n")}`,
     location ? `LOCATION:${location}` : "", `ORGANIZER:mailto:${organizer}`,
     attendee ? `ATTENDEE;RSVP=TRUE:mailto:${attendee}` : "",
-    "STATUS:CONFIRMED", "END:VEVENT", "END:VCALENDAR",
+    "STATUS:CONFIRMED",
+    alarmMinutes ? "BEGIN:VALARM" : "",
+    alarmMinutes ? "ACTION:DISPLAY" : "",
+    alarmMinutes ? `DESCRIPTION:${summary}` : "",
+    alarmMinutes ? `TRIGGER:-PT${alarmMinutes}M` : "",
+    alarmMinutes ? "END:VALARM" : "",
+    "END:VEVENT", "END:VCALENDAR",
   ].filter(Boolean).join("\r\n");
 }
 
 export async function feedToken(id, env) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY || "nahalabs"),
+  // No fallback. A key that falls back to a word written in public code is not a key.
+  if (!env.REMINDER_KEY) throw new Error("REMINDER_KEY is not configured");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(id)));
   return [...new Uint8Array(sig)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");

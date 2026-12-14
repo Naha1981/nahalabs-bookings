@@ -2,7 +2,7 @@
 
 ## What exists today
 - Live app: https://bookings.nahalabs.co.za (Cloudflare Pages project `nahalabs-bookings`,
-  account 655bd72036df93c103f655230cf9ade7, owner naha.thabiso@gmail.com).
+  account REPLACE_WITH_YOUR_ACCOUNT_ID, owner).
 - Deployment: DIRECT UPLOAD, no git. Project `source: null`; latest deployment 96dc5967 (10 Dec 2026
   15:29 UTC) `deployment_trigger.type = ad_hoc`, branch "main", empty commit hash. There is no
   repository anywhere for this app (checked all 100 GitHub repos on Naha1981).
@@ -60,7 +60,7 @@ SITE_URL=https://bookings.nahalabs.co.za, TEST_EMAIL, TEST_MODE=0,
 GOOGLE_CLIENT_ID (secret), GOOGLE_CLIENT_SECRET (secret). Plus Clerk keys.
 
 ## Google (to be removed in the rebuild)
-- OAuth client 962447296462-2rp0o7ebo2ulu4qj011268mqjc8ep25c.apps.googleusercontent.com,
+- OAuth client REPLACE_WITH_YOUR_D1_DATABASE_ID-2rp0o7ebo2ulu4qj011268mqjc8ep25c.apps.googleusercontent.com,
   project nahalabs-booking, published to production 11 Dec, scopes calendar.events + calendar.readonly
   (sensitive, unverified, 100-user cap). The dashboard card "Connect your calendar" with button
   "Connect Google Calendar" is the ONLY Google control a user can reach; it must not exist in the rebuild.
@@ -87,8 +87,8 @@ GOOGLE_CLIENT_ID (secret), GOOGLE_CLIENT_SECRET (secret). Plus Clerk keys.
   timestamps.
 
 ## Test data created 12 Dec (cleanup later)
-- Clerk/booking accounts: Stranger Test (aj19n5+stranger1@mail.instinct.com, /u/stranger-test),
-  Test Stranger (naha.thabiso+stranger1@gmail.com, /u/your-name).
+- Clerk/booking accounts: Stranger Test (a test sign-up address, /u/stranger-test),
+  Test Stranger (a test sign-up address, /u/your-name).
 - Bookings: Mon 14 Dec 09:00 and 09:30 (Stranger Test host), Mon 14 Dec 10:00 (Your name host).
 
 ---

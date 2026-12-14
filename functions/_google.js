@@ -9,7 +9,8 @@ export const googleConfigured = (env) =>
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 async function hmac(env, text) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY || "nahalabs"),
+  if (!env.REMINDER_KEY) throw new Error("REMINDER_KEY is not configured");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64u(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)));
 }
