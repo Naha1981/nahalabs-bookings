@@ -1,14 +1,15 @@
-import { verifyClerk, currentUser } from "../../_lib.js";
+import { json, verifyClerk, currentUser } from "../../_lib.js";
 import { googleConfigured, makeState, redirectUri } from "../../_google.js";
 
-// GET /api/google/start - optional. Never blocks anything; if Google is not
-// configured we send the host back to the dashboard with a quiet note.
+// GET /api/google/start - called with the Clerk session in the Authorization
+// header, so it answers with the Google URL and the page navigates there.
+// Optional: never blocks anything. If Google is not configured the page says so
+// quietly and the host carries on.
 export async function onRequestGet({ request, env }) {
-  const site = (env.SITE_URL || "https://bookings.nahalabs.co.za").replace(/\/+$/, "");
   const claims = await verifyClerk(request, env);
   const user = await currentUser(env.DB, claims);
-  if (!user) return Response.redirect(`${site}/login`, 302);
-  if (!googleConfigured(env)) return Response.redirect(`${site}/app?google=unavailable`, 302);
+  if (!user) return json({ error: "Not signed in" }, 401);
+  if (!googleConfigured(env)) return json({ error: "unavailable" }, 200);
   const state = await makeState(env, user.id);
   const url = "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID,
@@ -21,5 +22,5 @@ export async function onRequestGet({ request, env }) {
     state,
     login_hint: user.email || "",
   }).toString();
-  return Response.redirect(url, 302);
+  return json({ url });
 }
