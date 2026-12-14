@@ -575,7 +575,22 @@ async function booking(slug) {
     const r = await api(`/api/u/${slug}/slots?date=${ymd}&duration=${dur}`);
     const box = $("#slots");
     if (!r.ok) { box.innerHTML = `<div class="empty">${esc(r.error || "Could not load times.")}</div>`; return; }
-    if (!r.slots || !r.slots.length) { box.innerHTML = `<div class="empty">No times on this day.</div>`; return; }
+    if (!r.slots || !r.slots.length) {
+      const dayLabel = (y) => { const d = new Date(y + "T12:00:00"); return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }); };
+      box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}. Checking the next open day...</div>`;
+      const base = new Date(ymd + "T12:00:00");
+      for (let i = 1; i <= 21; i++) {
+        const d = new Date(base); d.setDate(base.getDate() + i);
+        const y2 = d.toISOString().slice(0, 10);
+        const rr = await api(`/api/u/${slug}/slots?date=${y2}&duration=${dur}`);
+        if (rr.ok && rr.slots && rr.slots.length) {
+          box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}. Your next open day is ${dayLabel(y2)} at ${slotLabel(rr.slots[0], visitorTz(), rr.timezone)}.</div>`;
+          return;
+        }
+      }
+      box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}, and nothing open in the next three weeks.</div>`;
+      return;
+    }
     const vt = visitorTz();
     box.innerHTML = r.slots.map(s => `<button class="slot-btn" data-m="${s.start_min}">${slotLabel(s, vt, r.timezone)}</button>`).join("");
     box.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { slot = +b.dataset.m; const s0 = r.slots.find(s => s.start_min === slot); stepForm(shortWhen(s0.ts, vt), tzShort(vt)); });
@@ -589,12 +604,21 @@ async function booking(slug) {
         <fieldset class="rem"><legend>Remind me</legend>
           ${[[15, "15 min"], [30, "30 min"], [60, "1 hour"], [1440, "1 day"]].map(([v, l]) => `<label class="rem-opt"><input type="checkbox" name="rem" value="${v}" ${v === 60 ? "checked" : ""}> ${l}</label>`).join("")}
           
+          <div class="small" id="remsum" aria-live="polite" style="margin-top:6px"></div>
         </fieldset>
         <div class="hp"><input id="cw" tabindex="-1" autocomplete="off"></div>
         <div class="err" id="be" role="alert"></div>
         <div style="display:flex;gap:10px;margin-top:6px"><button class="btn btn-outline" type="button" id="back">Back</button><button class="btn btn-dark" type="submit" style="flex:1">Confirm booking</button></div>
       </form>`;
     $("#back").onclick = stepPick;
+    const remBoxes = [...document.querySelectorAll("#bf input[name=rem]")];
+    const remSum = $("#remsum");
+    const updateRemSum = () => {
+      const on = remBoxes.filter(x => x.checked).map(x => remLabel(Number(x.value)));
+      remSum.textContent = on.length ? `Reminder on: ${on.join(" and ")} before the meeting.` : "No reminder will be sent.";
+    };
+    remBoxes.forEach(b => b.onchange = updateRemSum);
+    updateRemSum();
     $("#bf").onsubmit = async e => {
       e.preventDefault();
       const reminders = [...document.querySelectorAll("#bf input[name=rem]")].filter(x => x.checked).map(x => Number(x.value));
