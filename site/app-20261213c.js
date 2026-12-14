@@ -415,7 +415,7 @@ async function dash() {
   app.innerHTML = `<div class="dash">
     <div class="dash-head"><div><h1>Hello, ${esc((u.display_name || "").split(" ")[0] || "there")}</h1><p class="mut small" style="margin-top:6px">Your booking page is live. Share the link or put it in your email signature.</p></div></div>
     <div class="card" style="margin-bottom:22px"><h2>Your booking link</h2><div class="copyrow"><input class="input" id="lk" value="${esc(link)}" readonly><button class="btn btn-outline" id="cp">Copy</button><a class="btn btn-dark" href="${esc(link)}" target="_blank" rel="noopener">Open page</a></div></div>
-    ${u.feed_path ? `<div class="card" style="margin-bottom:22px"><h2>Your calendar</h2><p class="mut small" style="margin-bottom:12px">Add it to your calendar app as a subscribed calendar (Apple Calendar: File, New Calendar Subscription. Outlook: Add calendar, Subscribe from web). Every booking you take appears there and the feed refreshes by itself. Keep it private.</p><div class="copyrow"><input class="input" id="fd" value="${esc(base + u.feed_path)}" readonly><button class="btn btn-outline" id="fcp">Copy</button></div></div>` : ""}
+    ${u.feed_path ? `<div class="card" style="margin-bottom:22px"><h2>Your calendar</h2><p class="mut small" style="margin-bottom:12px">Add it to your calendar app as a subscribed calendar (Apple Calendar: File, New Calendar Subscription. Outlook: Add calendar, Subscribe from web). Every booking you take appears there and the feed refreshes by itself. Keep it private.</p><div class="copyrow"><input class="input" id="fd" value="${esc(base + u.feed_path)}" readonly><button class="btn btn-outline" id="fcp">Copy</button></div>${u.calendar && u.calendar.configured ? `<div style="margin-top:16px;border-top:1px solid rgba(0,0,0,.08);padding-top:14px">${u.calendar.connected ? `<p class="mut small" style="margin-bottom:10px">Connected to Google Calendar as ${esc(u.calendar.email || "your Google account")}. Busy times there stay out of your booking page, and new bookings are added to it.</p><button class="btn btn-outline" id="gd">Disconnect Google Calendar</button>` : `<p class="mut small" style="margin-bottom:10px">Optional. Connect Google Calendar and busy times there stay out of your booking page, and new bookings land in it. Everything here works without it.</p><a class="btn btn-outline" href="/api/google/start">Connect Google Calendar</a>`}</div>` : ""}</div>` : ""}
     <div class="grid-2" style="align-items:start">
       <div class="card"><h2>Your details</h2>
         <div class="field"><label for="dn">Display name</label><input class="input" id="dn" value="${esc(u.display_name)}"></div>
@@ -443,6 +443,14 @@ async function dash() {
   </div>`;
   $("#cp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(link); $("#cp").textContent = "Copied"; toast("Link copied"); };
   if ($("#fcp")) $("#fcp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText($("#fd").value); $("#fcp").textContent = "Copied"; toast("Calendar link copied"); };
+  if ($("#gd")) $("#gd").onclick = async () => { const r = await api("/api/google/disconnect", {}); if (r.ok) { toast("Google Calendar disconnected"); dash(); } else toast("Could not disconnect."); };
+  const gq = new URLSearchParams(location.search).get("google");
+  if (gq) {
+    if (gq === "connected") toast("Google Calendar connected");
+    else if (gq === "unavailable") toast("Google Calendar is not available right now. Everything else works.");
+    else if (gq === "error") toast("Google Calendar did not connect. You can try again later.");
+    history.replaceState(null, "", location.pathname);
+  }
   const setLen = v => { const el = $("#dm"); if (el) el.value = v; };
   if ($("#q15")) $("#q15").onclick = () => setLen(15);
   if ($("#q30")) $("#q30").onclick = () => setLen(30);

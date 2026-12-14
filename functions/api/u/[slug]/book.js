@@ -1,4 +1,5 @@
 import { json, hhmm, startTs, sendMail, buildIcs } from "../../../_lib.js";
+import { insertEvent } from "../../../_google.js";
 
 function tzOk(tz) {
   try { new Intl.DateTimeFormat("en-GB", { timeZone: tz }); return true; } catch (e) { return false; }
@@ -57,7 +58,24 @@ export async function onRequestPost({ params, request, env }) {
       icsName, ics }),
   ]);
 
+  // Optional: mirror the booking into the host's Google Calendar. A failure here
+  // never affects the booking itself, which is already saved and emailed.
+  let googleEventId = null;
+  try {
+    const ga = await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_write IS NOT NULL").bind(u.id).first();
+    if (ga && ga.refresh_token) {
+      googleEventId = await insertEvent(env, ga.refresh_token, {
+        summary: `${u.meeting_title || "Meeting"} with ${name}`,
+        description: `${name} <${email}>${b.notes ? "\n" + b.notes : ""}\n\nBooked through NahaLabs Bookings.`,
+        location: u.meeting_location || "",
+        start, end: start + dur * 60000, timeZone: tz,
+      });
+      if (googleEventId) await env.DB.prepare("UPDATE bookings SET google_event_id = ?1 WHERE id = ?2").bind(googleEventId, id).run();
+    }
+  } catch (e) {}
+
   return json({ ok: true, id, date, time: hhmm(startMin), start_ts: start, when: whenGuest, when_host: when, tz: guestTz,
+    google_event: Boolean(googleEventId),
     location: u.meeting_location || "",
     reminders, mail: { guest: res[0].ok, host: res[1].ok } });
 }

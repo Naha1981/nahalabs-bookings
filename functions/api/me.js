@@ -8,6 +8,7 @@ export async function onRequestGet({ request, env }) {
   const availability = (await env.DB.prepare(
     "SELECT weekday, start_min, end_min FROM availability WHERE user_id = ?1 ORDER BY weekday, start_min").bind(user.id).all()).results || [];
   const token = await feedToken(user.id, env);
+  const ga = await env.DB.prepare("SELECT email, refresh_token, calendar_write, calendar_check FROM google_accounts WHERE user_id = ?1").bind(user.id).first();
   return json({
     user: {
       email: user.email || "", name: user.name || "", display_name: user.display_name || user.name || "",
@@ -17,7 +18,7 @@ export async function onRequestGet({ request, env }) {
       durations: JSON.parse(user.durations || "[15,30]"),
       site_url: env.SITE_URL || "https://bookings.nahalabs.co.za",
       feed_path: `/u/${user.slug}/calendar.ics?t=${token}`,
-      calendar: { configured: false, connected: false, email: "", write: "", check: "" },
+      calendar: { configured: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_CONNECT_ON === "1"), connected: Boolean(ga && ga.refresh_token), email: (ga && ga.email) || "", write: (ga && ga.calendar_write) || "", check: (ga && ga.calendar_check) || "" },
     },
     availability,
   });

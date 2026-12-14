@@ -1,4 +1,5 @@
 import { json, hhmm, startTs } from "../../../_lib.js";
+import { busyIntervals } from "../../../_google.js";
 const STEP = 15;
 export async function onRequestGet({ params, request, env }) {
   const url = new URL(request.url);
@@ -23,5 +24,19 @@ export async function onRequestGet({ params, request, env }) {
       out.push({ time: hhmm(m), start_min: m, ts });
     }
   }
-  return json({ slots: out, today: date, timezone: tz });
+  // Optional: drop slots that clash with the host's own Google Calendar.
+  // If Google is not connected, not configured or not answering, the slots stay
+  // exactly as they are.
+  let busy = null;
+  try {
+    const ga = await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_check IS NOT NULL").bind(u.id).first();
+    if (ga && ga.refresh_token) {
+      const dayStart = startTs(date, 0, tz), dayEnd = startTs(date, 24 * 60, tz);
+      busy = await busyIntervals(env, ga.refresh_token, dayStart, dayEnd);
+    }
+  } catch (e) { busy = null; }
+  const free = busy && busy.length
+    ? out.filter((s) => !busy.some((b) => s.ts < b.end && b.start < s.ts + dur * 60000))
+    : out;
+  return json({ slots: free, today: date, timezone: tz });
 }

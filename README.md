@@ -7,10 +7,11 @@ booking link, sets their working hours, and guests book straight from that
 link. Both sides get a calendar invite by email, the guest gets reminders, and
 every booking appears in the host's private calendar feed.
 
-There is **no Google sign-in and no Google button anywhere in this app**. The
-only calendar integration is the read-only `.ics` feed a host pastes into
-Google Calendar or Apple Calendar. That is deliberate: see "Why there is no
-Google button" below.
+The `.ics` feed is the default calendar integration and always works. An
+**optional** Google Calendar connect exists behind `GOOGLE_CONNECT_ON=1`: when it
+is on, a host may connect their own calendar so busy times there stay out of
+their booking page and new bookings are written into it. It never gates
+anything. Leave the flag off and no button appears anywhere.
 
 ## How it is built
 
