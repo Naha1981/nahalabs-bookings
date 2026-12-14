@@ -392,3 +392,6 @@ p{margin:0}
 .avail-day{margin-bottom:14px}
 .avail-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}
 .avail-rows .avail-row{grid-template-columns:1fr 1fr 40px;gap:8px;margin-bottom:6px}
+
+.tzchip{display:inline-block;padding:1px 7px;border-radius:999px;border:1px solid var(--line);font-size:11px;font-weight:700;letter-spacing:.05em;opacity:.8;vertical-align:middle;white-space:nowrap}
+.slothead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
