@@ -387,3 +387,8 @@ p{margin:0}
 .clerk-mount .cl-headerTitle,.clerk-mount .cl-formFieldLabel,.clerk-mount .cl-footerActionText{color:inherit}
 .clerk-mount .cl-socialButtonsBlockButton{border-color:var(--line);background:transparent;color:inherit}
 .clerk-mount .cl-formButtonPrimary{background:#0A1F1A;color:#fff}
+
+/* weekly hours: several blocks per day */
+.avail-day{margin-bottom:14px}
+.avail-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px}
+.avail-rows .avail-row{grid-template-columns:1fr 1fr 40px;gap:8px;margin-bottom:6px}

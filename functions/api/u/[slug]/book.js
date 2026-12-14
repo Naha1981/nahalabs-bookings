@@ -1,22 +1,29 @@
-import { json, hhmm, startTs, sendMail, buildIcs } from "../../../_lib.js";
+import { json, hhmm, startTs, sendMail, buildIcs, whenIn, tzOk, rateLimit, clientIp } from "../../../_lib.js";
 import { insertEvent } from "../../../_google.js";
 
-function tzOk(tz) {
-  try { new Intl.DateTimeFormat("en-GB", { timeZone: tz }); return true; } catch (e) { return false; }
-}
-function whenIn(ts, tz) {
-  const d = new Date(ts);
-  const day = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz }).format(d);
-  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: tz }).format(d);
-  return `${day} at ${time} (${String(tz).replace(/_/g, " ")})`;
-}
+// Public and unauthenticated, so it is rate limited: a burst of bookings from
+// one address, or against one host, is refused before any row is written.
+const IP_LIMIT = 12;          // bookings from one address...
+const IP_WINDOW_MS = 10 * 60 * 1000;
+const HOST_LIMIT = 40;        // ...and against one host's page...
+const HOST_WINDOW_MS = 10 * 60 * 1000;
+const DEFAULT_STEP = 15;
+
+const limited = (retryAfter) => new Response(JSON.stringify({ error: "Too many booking attempts. Please wait a few minutes and try again." }),
+  { status: 429, headers: { "content-type": "application/json", "retry-after": String(retryAfter || 60) } });
 
 export async function onRequestPost({ params, request, env }) {
+  const byIp = await rateLimit(env, `book:ip:${clientIp(request)}`, IP_LIMIT, IP_WINDOW_MS);
+  if (!byIp.ok) return limited(byIp.retryAfter);
+  const byHost = await rateLimit(env, `book:host:${params.slug}`, HOST_LIMIT, HOST_WINDOW_MS);
+  if (!byHost.ok) return limited(byHost.retryAfter);
+
   const b = await request.json().catch(() => ({}));
   if (b.company_website) return json({ error: "That time is no longer available." }, 400); // honeypot
   const date = String(b.date || ""), startMin = Number(b.start_min), dur = Number(b.duration || 30);
   const name = String(b.guest_name || "").trim(), email = String(b.guest_email || "").trim().toLowerCase();
-  const reminders = Array.isArray(b.reminders) ? b.reminders.map(Number).slice(0, 4) : [60];
+  // No default reminder: a guest who chose none gets none.
+  const reminders = Array.isArray(b.reminders) ? [...new Set(b.reminders.map(Number).filter((n) => [15, 30, 60, 1440].includes(n)))].slice(0, 4) : [];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(startMin) || !name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
     return json({ error: "Please fill in your name and email." }, 400);
 
@@ -40,7 +47,16 @@ export async function onRequestPost({ params, request, env }) {
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
   const windows = (await env.DB.prepare("SELECT start_min, end_min FROM availability WHERE user_id = ?1 AND weekday = ?2")
     .bind(u.id, weekday).all()).results || [];
-  const fits = windows.some((w) => startMin >= w.start_min && startMin + dur <= w.end_min);
+  // The host's slot interval decides which starts exist: the same grid the
+  // public slots endpoint publishes, counted from the start of each window.
+  let step = DEFAULT_STEP;
+  try {
+    const hs = await env.DB.prepare("SELECT slot_min FROM host_settings WHERE user_id = ?1").bind(u.id).first();
+    const n = Number(hs && hs.slot_min);
+    if (Number.isFinite(n) && n >= 5 && n <= 240) step = n;
+  } catch (e) {}
+
+  const fits = windows.some((w) => startMin >= w.start_min && startMin + dur <= w.end_min && (startMin - w.start_min) % step === 0);
   if (!fits) return json({ error: "That time is outside the host's hours." }, 400);
 
   // One statement, so two guests racing for the same slot cannot both win.
@@ -64,7 +80,7 @@ export async function onRequestPost({ params, request, env }) {
     uid: `${id}@bookings.nahalabs.co.za`, start, end: start + dur * 60000,
     summary: `${u.meeting_title || "Meeting"} with ${hostName}`, description: b.notes || "",
     location: u.meeting_location || "", organizer: u.email || env.FROM_EMAIL, attendee: email, tz,
-    alarmMinutes: Math.min(...reminders),
+    alarmMinutes: reminders.length ? Math.min(...reminders) : 0,
   });
   const icsName = "invite.ics";
   const res = await Promise.all([

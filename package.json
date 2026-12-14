@@ -1,4 +1,15 @@
-{ "name": "nahalabs-bookings", "private": true, "version": "1.0.0",
+{
+  "name": "nahalabs-bookings",
+  "private": true,
+  "version": "1.0.0",
   "description": "NahaLabs Bookings - scheduling app",
-  "scripts": { "deploy": "wrangler pages deploy site" },
-  "devDependencies": { "wrangler": "^3" } }
+  "scripts": {
+    "deploy": "wrangler pages deploy site",
+    "test": "node --test test/*.test.mjs",
+    "test:watch": "node --test --watch test/"
+  },
+  "devDependencies": {
+    "wrangler": "^3"
+  },
+  "type": "module"
+}

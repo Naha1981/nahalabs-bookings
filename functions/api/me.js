@@ -4,7 +4,12 @@ export async function onRequestGet({ request, env }) {
   const claims = await verifyClerk(request, env);
   const user = await currentUser(env.DB, claims);
   if (!user) return json({ error: "Not signed in" }, 401);
-  const hs = await env.DB.prepare("SELECT meeting_location FROM host_settings WHERE user_id = ?1").bind(user.id).first();
+  let hs = null;
+  try {
+    hs = await env.DB.prepare("SELECT meeting_location, slot_min FROM host_settings WHERE user_id = ?1").bind(user.id).first();
+  } catch (e) {
+    hs = await env.DB.prepare("SELECT meeting_location FROM host_settings WHERE user_id = ?1").bind(user.id).first();
+  }
   const availability = (await env.DB.prepare(
     "SELECT weekday, start_min, end_min FROM availability WHERE user_id = ?1 ORDER BY weekday, start_min").bind(user.id).all()).results || [];
   const token = await feedToken(user.id, env);
@@ -15,6 +20,7 @@ export async function onRequestGet({ request, env }) {
       slug: user.slug, timezone: user.timezone || "Africa/Johannesburg",
       meeting_title: user.meeting_title || "Meeting",
       meeting_location: (hs && hs.meeting_location) || "",
+      slot_min: (hs && Number(hs.slot_min)) || 15,
       durations: JSON.parse(user.durations || "[15,30]"),
       site_url: env.SITE_URL || "https://bookings.nahalabs.co.za",
       feed_path: `/u/${user.slug}/calendar.ics?t=${token}`,

@@ -1,0 +1,20 @@
+name: tests
+
+# Runs on every push and every pull request: the booking lifecycle, the reminder
+# sweep, the calendar file and the wall-clock conversion, against a real SQLite
+# engine with the network stubbed.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run the test suite
+        run: npm test

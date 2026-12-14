@@ -173,3 +173,35 @@ a slug, or an email and returns another account's rows.
   guest's own name, and lets the guest cancel. It is a bearer link by design;
   booking ids are never listed publicly.
 - `GET /api/cron/reminders` returns 404 unless `?key=` equals `REMINDER_KEY`.
+
+---
+
+## Second pass, 14 Dec 2026 (branch `fix/booking-gaps-14dec`)
+
+Additions on top of the reminder and validation fixes:
+
+- **A guest who cancels hears about it.** The cancellation email used to go only
+  to the host. The guest now gets a confirmation in their own zone with a
+  `METHOD:CANCEL` calendar file, which withdraws the invitation they accepted.
+  The host's own cancellation does the same.
+- **Google Calendar follows the booking.** With a connected calendar, a
+  reschedule patches the event and a cancellation deletes it, on both the guest
+  and the host path. A Google failure never changes the booking.
+- **Daylight saving is handled at the instant, not the date.** `startTs` reads the
+  zone's offset at several instants around the requested time and keeps the ones
+  that really read back as that wall clock, earliest first (so an hour that
+  happens twice books the first one). The old code read the offset once at noon,
+  which was an hour wrong on the days the clocks move.
+- **The host's time zone is validated** before it is saved; an unreadable zone
+  was previously stored and then treated as UTC.
+- **Several blocks a day** in the dashboard, with overlap refused server-side.
+- **Slot interval separate from meeting length** (`host_settings.slot_min`),
+  enforced server-side: a start off the host's grid is refused.
+- **A reschedule obeys the same rules as a booking**: ahead of now, inside the
+  host's hours, and written only if the new slot is still free. It used to check
+  only for a clash, so a guest could move a meeting to 3am on a Sunday.
+- **Rate limiting** on the public booking endpoint (12 per address, 40 per host,
+  per ten minutes) using the existing `ratelimit` table.
+- **Tests on every push** (`.github/workflows/test.yml`): the booking lifecycle,
+  the reminder sweep, the calendar file and the DST conversion, run against real
+  SQLite with the network stubbed.

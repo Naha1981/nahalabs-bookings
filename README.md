@@ -124,3 +124,47 @@ live site, and what changed in this rebuild. Read it before changing behaviour.
 Anything created for a migration (staging project, DNS records, API tokens,
 test accounts, extra mail keys) is listed with its exact name and where to
 revoke or delete it in the migration report that accompanies this repository.
+
+## Hours, meeting length and slot interval
+
+Three separate settings, because they are three different things:
+
+| Setting | Where | What it does |
+| --- | --- | --- |
+| Weekly hours | Dashboard, Weekly hours | The blocks a host will meet in. A day can hold up to six blocks (a morning and an evening, say). Blocks on the same day may not overlap. |
+| Meeting length | Dashboard, Your details | How long the meeting runs. |
+| Slot interval | Dashboard, Your details | How often a start time is offered. A 45-minute meeting can start every 15 minutes, every 45, or every hour. Stored in `host_settings.slot_min`; null means 15. |
+
+`host_settings.slot_min` arrives with `migrations/2026-12-14-slot-interval.sql`.
+The code falls back to 15 minutes until that column exists, so deploying before
+the migration does not break anything:
+
+```bash
+npx wrangler d1 execute nahalabs-bookings --remote --file migrations/2026-12-14-slot-interval.sql
+```
+
+## Rate limiting
+
+`POST /api/u/<slug>/book` is public and unauthenticated, so it is limited to 12
+bookings from one address in ten minutes and 40 against one host's page. The
+counters live in the `ratelimit` table; a limiter failure never blocks a
+booking. The response is `429` with `Retry-After`.
+
+## Google Calendar, when a host connects one
+
+The `.ics` feed needs nothing from Google. If a host has connected a calendar
+(`GOOGLE_CONNECT_ON=1` and their own consent), a booking is also written into it,
+a reschedule moves that event, and a cancellation - by the guest or by the host -
+deletes it. A Google failure never changes the booking itself.
+
+## Tests
+
+```bash
+npm test
+```
+
+`test/` runs the real handlers against an in-memory SQLite engine with the
+network stubbed: the booking lifecycle (slots, booking, the refusals, the race
+for one slot, reschedule, cancel, rate limiting), the reminder sweep, the
+calendar file, and wall-clock conversion across daylight-saving changes.
+`.github/workflows/test.yml` runs the same suite on every push and pull request.

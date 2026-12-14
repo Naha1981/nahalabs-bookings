@@ -14,8 +14,13 @@ export async function verifyClerk(request, env) {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [h, p, s] = parts;
-  const header = JSON.parse(new TextDecoder().decode(b64url(h)));
-  const claims = JSON.parse(new TextDecoder().decode(b64url(p)));
+  let header, claims;
+  try {
+    header = JSON.parse(new TextDecoder().decode(b64url(h)));
+    claims = JSON.parse(new TextDecoder().decode(b64url(p)));
+  } catch (e) {
+    return null;
+  }
   if (claims.exp && claims.exp * 1000 < Date.now()) return null;
   if (!claims.iss || !claims.sub) return null;
   // The issuer must be our own Clerk instance. Without this check a token could
@@ -40,21 +45,95 @@ export async function currentUser(db, claims) {
 }
 
 // ---- time helpers (host-local wall clock <-> epoch) ----
-export function tzOffsetMinutes(tz, dateStr) {
-  const d = new Date(`${dateStr}T12:00:00Z`);
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "shortOffset" }).formatToParts(d);
-  const raw = (parts.find((p) => p.type === "timeZoneName") || {}).value || "GMT+0";
+
+const offsetFmts = new Map();
+const wallFmts = new Map();
+
+function offsetFormatter(tz) {
+  let f = offsetFmts.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "longOffset" });
+    offsetFmts.set(tz, f);
+  }
+  return f;
+}
+
+function wallFormatter(tz) {
+  let f = wallFmts.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    wallFmts.set(tz, f);
+  }
+  return f;
+}
+
+// The offset of a zone at one instant, in minutes east of UTC. Read from Intl,
+// never assumed: a zone's offset depends on the instant, not just the date.
+export function offsetAt(tz, utcMs) {
+  const parts = offsetFormatter(tz).formatToParts(new Date(utcMs));
+  const raw = (parts.find((p) => p.type === "timeZoneName") || {}).value || "GMT";
   const m = raw.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
-  if (!m) return 0;
+  if (!m) return 0; // "GMT" on its own is UTC
   const sign = m[1] === "-" ? -1 : 1;
   return sign * (Number(m[2]) * 60 + Number(m[3] || 0));
 }
+
+// Kept for callers that only have a date; the offset is read at 12:00 UTC.
+export function tzOffsetMinutes(tz, dateStr) {
+  return offsetAt(tz, Date.parse(`${dateStr}T12:00:00Z`));
+}
+
+// The wall-clock reading of an instant, expressed as if it were UTC, so it can
+// be compared with the wall clock that was asked for.
+function wallAsUtc(ts, tz) {
+  const parts = wallFormatter(tz).formatToParts(new Date(ts));
+  const g = (t) => Number((parts.find((p) => p.type === t) || {}).value);
+  const hour = g("hour") === 24 ? 0 : g("hour");
+  return Date.UTC(g("year"), g("month") - 1, g("day"), hour, g("minute"));
+}
+
+// A wall-clock time in a zone -> epoch milliseconds.
+//
+// The offset is read at several instants around the requested one, because a
+// zone's offset is not a property of the date: on the day the clocks move, the
+// offset before the change and after it differ, and one read is not enough. The
+// candidates that really do read back as the requested wall clock are kept, and
+// the earliest is used - so on an autumn day, when 01:30 happens twice, the
+// booking lands on the first one, as every calendar does. A wall clock that does
+// not exist (the hour a spring-forward skips) lands just after the gap.
 export function startTs(dateStr, startMin, tz) {
   const [y, mo, da] = dateStr.split("-").map(Number);
-  const utcMs = Date.UTC(y, mo - 1, da, 0, 0, 0) + startMin * 60000 - tzOffsetMinutes(tz, dateStr) * 60000;
-  return Math.floor(utcMs); // milliseconds, matching the live schema
+  const wall = Date.UTC(y, mo - 1, da, 0, 0, 0) + startMin * 60000;
+  const candidates = new Set();
+  for (const probe of [wall - 86400000, wall, wall + 86400000]) {
+    candidates.add(wall - offsetAt(tz, probe) * 60000);
+  }
+  const valid = [...candidates].filter((ts) => wallAsUtc(ts, tz) === wall).sort((a, b) => a - b);
+  if (valid.length) return Math.floor(valid[0]);
+  return Math.floor(wall - offsetAt(tz, wall - 86400000) * 60000);
 }
+
 export const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+
+export function tzOk(tz) {
+  try {
+    if (!tz) return false;
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// "Tuesday 15 December 2026 at 09:00 (Africa/Johannesburg)" - day AND clock in
+// the reader's own zone.
+export function whenIn(ts, tz) {
+  const zone = tzOk(tz) ? tz : "Africa/Johannesburg";
+  const d = new Date(ts);
+  const day = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: zone }).format(d);
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: zone }).format(d);
+  return `${day} at ${time} (${String(zone).replace(/_/g, " ")})`;
+}
 
 // ---- mail ----
 export async function sendMail(env, { to, subject, text, icsName, ics }) {
@@ -69,21 +148,27 @@ export async function sendMail(env, { to, subject, text, icsName, ics }) {
   return { ok: r.ok, error: r.ok ? null : (await r.text()).slice(0, 300) };
 }
 
-export function buildIcs({ uid, start, end, summary, description, location, organizer, attendee, tz, alarmMinutes }) {
-  const fmt = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+const icsFmt = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+const icsText = (s) => String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+
+export function buildIcs({ uid, start, end, summary, description, location, organizer, attendee, alarmMinutes, sequence = 0, method = "REQUEST", cancelled = false }) {
+  // Only a real number of minutes becomes an alarm. Math.min() of an empty list
+  // is Infinity, and "TRIGGER:-PTInfinityM" is a broken invite.
+  const alarm = Number(alarmMinutes);
+  const hasAlarm = Number.isFinite(alarm) && alarm > 0;
   return [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NahaLabs Bookings//EN", "CALSCALE:GREGORIAN", "METHOD:REQUEST",
-    "BEGIN:VEVENT", `UID:${uid}`, `DTSTAMP:${fmt(Date.now())}`,
-    `DTSTART:${fmt(start)}`, `DTEND:${fmt(end)}`, `SUMMARY:${summary}`,
-    `DESCRIPTION:${(description || "").replace(/\n/g, "\\n")}`,
-    location ? `LOCATION:${location}` : "", `ORGANIZER:mailto:${organizer}`,
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NahaLabs Bookings//EN", "CALSCALE:GREGORIAN", `METHOD:${method}`,
+    "BEGIN:VEVENT", `UID:${uid}`, `DTSTAMP:${icsFmt(Date.now())}`, `SEQUENCE:${Number(sequence) || 0}`,
+    `DTSTART:${icsFmt(start)}`, `DTEND:${icsFmt(end)}`, `SUMMARY:${icsText(summary)}`,
+    `DESCRIPTION:${icsText(description)}`,
+    location ? `LOCATION:${icsText(location)}` : "", organizer ? `ORGANIZER:mailto:${organizer}` : "",
     attendee ? `ATTENDEE;RSVP=TRUE:mailto:${attendee}` : "",
-    "STATUS:CONFIRMED",
-    alarmMinutes ? "BEGIN:VALARM" : "",
-    alarmMinutes ? "ACTION:DISPLAY" : "",
-    alarmMinutes ? `DESCRIPTION:${summary}` : "",
-    alarmMinutes ? `TRIGGER:-PT${alarmMinutes}M` : "",
-    alarmMinutes ? "END:VALARM" : "",
+    `STATUS:${cancelled ? "CANCELLED" : "CONFIRMED"}`,
+    hasAlarm ? "BEGIN:VALARM" : "",
+    hasAlarm ? "ACTION:DISPLAY" : "",
+    hasAlarm ? `DESCRIPTION:${icsText(summary || "Reminder")}` : "",
+    hasAlarm ? `TRIGGER:-PT${Math.round(alarm)}M` : "",
+    hasAlarm ? "END:VALARM" : "",
     "END:VEVENT", "END:VCALENDAR",
   ].filter(Boolean).join("\r\n");
 }
@@ -95,4 +180,30 @@ export async function feedToken(id, env) {
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(id)));
   return [...new Uint8Array(sig)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// ---- public-endpoint rate limiting (table `ratelimit`) ----
+export function clientIp(request) {
+  return request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "unknown";
+}
+
+// Counts this request against `key`. Returns { ok:false } once the caller has
+// used `limit` requests inside `windowMs`.
+export async function rateLimit(env, key, limit, windowMs) {
+  const now = Date.now();
+  const since = now - windowMs;
+  try {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM ratelimit WHERE key = ?1 AND ts > ?2").bind(key, since).first();
+    const used = (row && Number(row.n)) || 0;
+    if (used >= limit) return { ok: false, used, retryAfter: Math.ceil(windowMs / 1000) };
+    await env.DB.prepare("INSERT INTO ratelimit (key, ts) VALUES (?1, ?2)").bind(key, now).run();
+    // Cheap housekeeping, on roughly one request in fifty.
+    if (Math.random() < 0.02) {
+      await env.DB.prepare("DELETE FROM ratelimit WHERE ts < ?1").bind(now - 24 * 60 * 60 * 1000).run();
+    }
+    return { ok: true, used: used + 1, retryAfter: 0 };
+  } catch (e) {
+    // Never block a booking because the limiter itself failed.
+    return { ok: true, used: 0, retryAfter: 0, error: String((e && e.message) || e) };
+  }
 }

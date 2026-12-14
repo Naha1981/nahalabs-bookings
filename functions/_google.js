@@ -81,3 +81,53 @@ export async function insertEvent(env, refreshToken, { summary, description, sta
     return j.id || null;
   } catch (e) { return null; }
 }
+
+// Update the event a booking created, when the guest moves it. Returns true when
+// Google accepted the change. A booking that was never mirrored (or a host who
+// has since disconnected) simply gets false and nothing else changes.
+export async function updateEvent(env, refreshToken, eventId, { summary, description, start, end, timeZone, location }) {
+  const token = await accessToken(env, refreshToken);
+  if (!token || !eventId) return false;
+  try {
+    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+      method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        summary, description: description || "",
+        location: location || undefined,
+        start: { dateTime: new Date(start).toISOString(), timeZone },
+        end: { dateTime: new Date(end).toISOString(), timeZone },
+      }),
+    });
+    if (r.ok) return true;
+    if (r.status === 404 || r.status === 410) return false; // the host deleted it; nothing to update
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+// Remove the event a booking created, when the booking is cancelled. A 404 or
+// 410 means it is already gone, which is the outcome we wanted.
+export async function deleteEvent(env, refreshToken, eventId) {
+  const token = await accessToken(env, refreshToken);
+  if (!token || !eventId) return false;
+  try {
+    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+      method: "DELETE", headers: { authorization: `Bearer ${token}` },
+    });
+    return r.ok || r.status === 404 || r.status === 410;
+  } catch (e) {
+    return false;
+  }
+}
+
+// The refresh token of the host's calendar, if they connected one for writing.
+export async function writerToken(env, userId) {
+  try {
+    const ga = await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_write IS NOT NULL")
+      .bind(userId).first();
+    return (ga && ga.refresh_token) || null;
+  } catch (e) {
+    return null;
+  }
+}
