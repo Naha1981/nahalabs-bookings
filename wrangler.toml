@@ -1,0 +1,19 @@
+name = "nahalabs-bookings"
+pages_build_output_dir = "site"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nahalabs-bookings"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+SITE_URL = "https://bookings.nahalabs.co.za"
+FROM_EMAIL = "NahaLabs Bookings <ai-solutions@nahalabs.co.za>"
+HOST_FROM_EMAIL = "NahaLabs Bookings <bookings@nahalabs.co.za>"
+CLERK_ISSUER = "https://clerk.nahalabs.co.za"
+PROTECTED_EMAILS = "naha.thabiso@gmail.com"
+TEST_EMAIL = "naha.thabiso@gmail.com"
+TEST_MODE = "0"
+REMINDER_KEY = "REPLACE_ME"
+RESEND_API_KEY = "REPLACE_ME"

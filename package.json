@@ -1,0 +1,4 @@
+{ "name": "nahalabs-bookings", "private": true, "version": "1.0.0",
+  "description": "NahaLabs Bookings - scheduling app",
+  "scripts": { "deploy": "wrangler pages deploy site" },
+  "devDependencies": { "wrangler": "^3" } }

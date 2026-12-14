@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NahaLabs Bookings — scheduling for people whose work runs on meetings</title>
+<meta name="description" content="A booking page that looks like your business. Guests pick a time, get a calendar invite, and a reminder at the times you choose.">
+<link rel="stylesheet" href="/app.css?v=20261213a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230A1F1A'/%3E%3Ctext x='16' y='22' font-family='Inter,Arial' font-size='15' font-weight='800' fill='%23C8AE82' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
+<script>try{var t=localStorage.getItem("nb_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+</head>
+<body>
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="/" data-go><span class="mark">N</span> NahaLabs <span class="sub-brand" style="font-weight:500;color:var(--muted)">Bookings</span></a>
+    <nav class="nav-links" id="navlinks">
+      <a href="/#product" data-anchor>Product</a>
+      <a href="/#reminders" data-anchor>Reminders</a>
+      <a href="/#how" data-anchor>How it works</a>
+    </nav>
+    <div class="nav-actions" id="navx"></div>
+    <button class="icon-btn burger" id="burger" aria-label="Menu">☰</button>
+  </div>
+</header>
+<main id="app"></main>
+<footer class="footer" id="foot"></footer>
+<div class="toast" id="toast"></div>
+<script src="/app-20261213c.js"></script>
+<script defer crossorigin="anonymous" src="https://clerk.nahalabs.co.za/npm/@clerk/clerk-js@6.50.1/dist/clerk.browser.js" data-clerk-publishable-key="pk_live_Y2xlcmsubmFoYWxhYnMuY28uemEk"></script>
+</body>
+</html>
