@@ -38,10 +38,9 @@ export async function onRequestGet({ request, env }) {
       if (already) continue;
       const whenGuest = whenIn(b.start_ts, guestTz);
       const whenHost = whenIn(b.start_ts, hostTz);
-      const forGuest = whenGuest + (guestTz === hostTz ? "" : `\nThat is ${whenHost} for ${b.display_name || b.name || "the host"}.`);
       const guestSend = await sendMail(env, { to: b.guest_email,
         subject: `Reminder: ${b.meeting_title || "Meeting"} — ${whenGuest}`,
-        text: `Reminder: your meeting is on ${whenGuest}.\n${b.meeting_location ? "Join link: " + b.meeting_location + "\n" : ""}\nNeed to change it? Reschedule or cancel: ${(env.SITE_URL || "https://bookings.nahalabs.co.za").replace(/\/+$/, "")}/b/${b.id}\n` });
+        text: `Reminder: your meeting is on ${whenGuest}.\n${guestTz === hostTz ? "" : `That is ${whenHost} for ${b.display_name || b.name || "the host"}.\n`}${b.meeting_location ? "Join link: " + b.meeting_location + "\n" : ""}\nNeed to change it? Reschedule or cancel: ${(env.SITE_URL || "https://bookings.nahalabs.co.za").replace(/\/+$/, "")}/b/${b.id}\n` });
       const hostSend = await sendMail(env, { to: b.host_email,
         subject: `Reminder: ${b.guest_name} — ${whenHost}`,
         text: `Reminder: ${b.guest_name} <${b.guest_email}> is booked for ${whenHost}.\n${b.meeting_location ? "Join link: " + b.meeting_location + "\n" : ""}` });
