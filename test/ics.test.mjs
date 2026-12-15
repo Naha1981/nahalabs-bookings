@@ -58,3 +58,12 @@ test("a cancellation withdraws the same event", () => {
   assert.match(ics, /SEQUENCE:1/);
   assert.match(ics, /UID:b1@bookings\.test/);
 });
+
+test("all selected reminder alarms are preserved and CRLF cannot inject an ICS field", () => {
+  const value = buildIcs({ ...base, summary: "Intro\r\nATTENDEE:mailto:attacker@example.com", alarmMinutes: [15, 60, 1440] });
+  assert.equal((value.match(/BEGIN:VALARM/g) || []).length, 3);
+  assert.match(value, /TRIGGER:-PT15M/);
+  assert.match(value, /TRIGGER:-PT60M/);
+  assert.match(value, /TRIGGER:-PT1440M/);
+  assert.doesNotMatch(value, /\r\nATTENDEE:mailto:attacker@example.com/);
+});

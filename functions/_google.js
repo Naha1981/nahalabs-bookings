@@ -9,8 +9,9 @@ export const googleConfigured = (env) =>
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 async function hmac(env, text) {
-  if (!env.REMINDER_KEY) throw new Error("REMINDER_KEY is not configured");
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY),
+  const secret = env.GOOGLE_OAUTH_STATE_KEY || env.REMINDER_KEY;
+  if (!secret) throw new Error("GOOGLE_OAUTH_STATE_KEY is not configured");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64u(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text)));
 }
@@ -63,15 +64,17 @@ export async function busyIntervals(env, refreshToken, timeMin, timeMax) {
   } catch (e) { return null; }
 }
 
-export async function insertEvent(env, refreshToken, { summary, description, start, end, timeZone, location }) {
+export async function insertEvent(env, refreshToken, { summary, description, start, end, timeZone, location, attendeeEmail, attendeeName }) {
   const token = await accessToken(env, refreshToken);
   if (!token) return null;
   try {
-    const r = await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events", {
+    const r = await fetch("https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all", {
       method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         summary, description: description || "",
         location: location || undefined,
+        attendees: attendeeEmail ? [{ email: attendeeEmail, displayName: attendeeName || undefined }] : [],
+        guestsCanInviteOthers: false,
         start: { dateTime: new Date(start).toISOString(), timeZone },
         end: { dateTime: new Date(end).toISOString(), timeZone },
       }),
@@ -85,15 +88,17 @@ export async function insertEvent(env, refreshToken, { summary, description, sta
 // Update the event a booking created, when the guest moves it. Returns true when
 // Google accepted the change. A booking that was never mirrored (or a host who
 // has since disconnected) simply gets false and nothing else changes.
-export async function updateEvent(env, refreshToken, eventId, { summary, description, start, end, timeZone, location }) {
+export async function updateEvent(env, refreshToken, eventId, { summary, description, start, end, timeZone, location, attendeeEmail, attendeeName }) {
   const token = await accessToken(env, refreshToken);
   if (!token || !eventId) return false;
   try {
-    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}?sendUpdates=all`, {
       method: "PATCH", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         summary, description: description || "",
         location: location || undefined,
+        attendees: attendeeEmail ? [{ email: attendeeEmail, displayName: attendeeName || undefined }] : [],
+        guestsCanInviteOthers: false,
         start: { dateTime: new Date(start).toISOString(), timeZone },
         end: { dateTime: new Date(end).toISOString(), timeZone },
       }),
@@ -112,7 +117,7 @@ export async function deleteEvent(env, refreshToken, eventId) {
   const token = await accessToken(env, refreshToken);
   if (!token || !eventId) return false;
   try {
-    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, {
+    const r = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}?sendUpdates=all`, {
       method: "DELETE", headers: { authorization: `Bearer ${token}` },
     });
     return r.ok || r.status === 404 || r.status === 410;

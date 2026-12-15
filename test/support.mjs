@@ -51,6 +51,8 @@ export function makeEnv(overrides = {}) {
     FROM_EMAIL: "NahaLabs Bookings <bookings@test.co.za>",
     RESEND_API_KEY: "re_test_key",
     REMINDER_KEY: "test-reminder-key-0123456789abcdef",
+    REMINDER_CRON_KEY: "test-cron-key-0123456789abcdef",
+    CLERK_SECRET_KEY: "sk_test_clerk",
     CLERK_ISSUER: "https://clerk.test",
     // Google is optional in the app, but the tests need it switched on to prove
     // that a reschedule or a cancellation reaches the host's calendar.

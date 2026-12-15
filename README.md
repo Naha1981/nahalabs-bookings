@@ -2,16 +2,18 @@
 
 The scheduling app behind https://bookings.nahalabs.co.za.
 
-A host signs up with an email address and a six-digit code, gets a public
-booking link, sets their working hours, and guests book straight from that
-link. Both sides get a calendar invite by email, the guest gets reminders, and
-every booking appears in the host's private calendar feed.
+A host signs in with an email code, configures their working hours and shares a
+public booking link. A guest chooses an available time and enters their own
+contact details. NahaLabs Bookings saves the appointment, sends confirmation
+messages through a retryable email outbox, and provides calendar invitations.
 
-The `.ics` feed is the default calendar integration and always works. An
-**optional** Google Calendar connect exists behind `GOOGLE_CONNECT_ON=1`: when it
-is on, a host may connect their own calendar so busy times there stay out of
-their booking page and new bookings are written into it. It never gates
-anything. Leave the flag off and no button appears anywhere.
+Without a connected calendar, the guest receives an `.ics` invitation by
+email and the host can subscribe to a private `.ics` feed. Calendar feed
+refreshes are controlled by the recipient's calendar provider and are not
+instant two-way sync. When the optional Google Calendar integration is enabled
+and authorised, the host event is created in Google Calendar with the guest as
+an attendee, and Google sends invitation/update notifications. Keep
+`GOOGLE_CONNECT_ON=0` until the OAuth consent screen and scopes are approved.
 
 ## How it is built
 
@@ -52,7 +54,8 @@ API (in `functions/`):
 | `/api/u/[slug]/book` | POST | Create a booking, send the guest invite and the host notice. |
 | `/u/[slug]/calendar.ics` | GET | Private calendar feed, signed with `?t=<hmac>`. |
 | `/api/b/[token]` | GET/POST | Guest page to view or cancel one booking. |
-| `/api/cron/reminders` | GET | Sends due reminders. Call with `?key=<REMINDER_KEY>` from a cron trigger. |
+| `/api/cron/reminders` | GET/POST | Queues due reminders. POST accepts a bearer secret; GET query-key remains for migration compatibility. |
+| `/api/cron/outbox` | GET/POST | Retries queued email delivery. POST accepts the same cron bearer secret. |
 
 ## Environment variables
 
@@ -65,16 +68,20 @@ Set on the Pages project. Names only; values live in the dashboard and in
 | `FROM_EMAIL` | Guest-facing sender, `NahaLabs Bookings <ai-solutions@nahalabs.co.za>`. |
 | `HOST_FROM_EMAIL` | Host-facing sender, `NahaLabs Bookings <bookings@nahalabs.co.za>`. |
 | `RESEND_API_KEY` | Resend key with Sending access on `nahalabs.co.za`. |
-| `REMINDER_KEY` | Secret used to sign calendar feed tokens (HMAC). Changing it invalidates every host's feed link. |
+| `REMINDER_KEY` | Legacy signing secret retained for existing calendar feed links and OAuth state during migration. |
+| `CALENDAR_FEED_KEY` | Optional separate HMAC key for private calendar feeds. Setting it changes existing feed URLs. |
+| `REMINDER_CRON_KEY` | Secret accepted by reminder/outbox cron endpoints. Set the same value as the Worker `CRON_SECRET`. |
+| `CLERK_SECRET_KEY` | Required by account sync to retrieve the verified primary email from Clerk's Backend API. |
+| `GOOGLE_CONNECT_ON` | Keep `0` until Google OAuth consent/scopes are approved; set `1` only after verification. |
 | `TEST_MODE` | `0` in production. |
 
 Plus the binding `DB` to the D1 database, declared in `wrangler.toml`.
 
-**Deploy trap, read this.** `wrangler pages deploy` rewrites the project's
-environment from `wrangler.toml [vars]`. Any variable that is not in that file
-is removed from the project on the next deploy, and the app then silently stops
-sending email. Use `./deploy.sh`, which deploys and then re-applies everything
-from `.env.local`.
+**Deploy safely.** Use `./deploy.sh`, not a direct Pages deploy. It applies
+ordinary configuration as plain-text variables and writes API keys/signing keys
+with `wrangler pages secret put`. Keep `.env.local` out of Git; the tracked
+`.env.example` contains placeholders only. Do not place credentials in
+`wrangler.toml`.
 
 ## Deploying
 
@@ -101,18 +108,19 @@ that matter:
 - `mail_outbox`, `mail_events`, `reminders_sent` — email log and reminder bookkeeping.
 - `sessions`, `password_resets`, `ratelimit`, `google_accounts` — from the old app; unused by this one except `ratelimit`.
 
-## Why there is no Google button
+## Google Calendar
 
-The old app offered "Connect Google Calendar" through a Google OAuth client
-that only had sensitive scopes and was never verified by Google. Every user hit
-a Google "Access blocked" screen and the app could not be used by anyone new.
-The rebuild removed the Google flow entirely and replaced it with the private
-`.ics` feed, which needs no Google review and no per-user consent screen.
+The Google Calendar OAuth routes are optional and remain disabled by default.
+The old unverified OAuth client caused an Access blocked screen, so do not set
+`GOOGLE_CONNECT_ON=1` until the consent screen, privacy policy, scopes and
+redirect URI have been reviewed and approved. With the flag off, the booking
+flow still works using email invitations and the private `.ics` host feed.
 
-If a Google integration is ever wanted again, it needs a Google Cloud project
-with a verified OAuth consent screen, a published privacy policy on the same
-domain as the home page, and Google's sensitive-scope review. That is a
-multi-day process, not a code change.
+When enabled, a booking is inserted into the host's primary Google Calendar
+with the guest's email as an attendee and `sendUpdates=all`. Reschedules patch
+the same event and cancellations delete it with attendee updates. If the
+provider cannot be checked while conflict detection is active, public slot
+discovery and writes fail closed instead of advertising an unverified slot.
 
 ## Notes and history
 
@@ -157,6 +165,41 @@ The `.ics` feed needs nothing from Google. If a host has connected a calendar
 a reschedule moves that event, and a cancellation - by the guest or by the host -
 deletes it. A Google failure never changes the booking itself.
 
+## 15 December release hardening
+
+Before deploying this branch:
+
+1. Apply the one-time D1 migration:
+   `npx wrangler d1 execute nahalabs-bookings --remote --file migrations/2026-12-15-client-release.sql`.
+2. Confirm `CLERK_SECRET_KEY` is present as a Pages secret. Account sync no longer trusts email/name values posted by the browser; it fetches Clerk's verified email address. If the secret is absent, sync returns a configuration error rather than creating an account from untrusted data.
+3. Configure `REMINDER_CRON_KEY` as a Pages secret. Deploy the Worker and set its `CRON_SECRET` to the same value:
+   `npx wrangler deploy --config reminder-worker/wrangler.toml`
+   `npx wrangler secret put CRON_SECRET --config reminder-worker/wrangler.toml`
+4. Run a real test booking to verify Resend delivery, a guest Gmail/Outlook calendar invitation, host notification, cancellation, rescheduling and the scheduled reminder path.
+
+The Worker runs every five minutes and calls the production Pages endpoints for
+reminders and outbox retries. A green Worker response proves only that the
+endpoints returned success; use a test booking and inspect actual recipient
+mailboxes before claiming delivery is operational.
+
+Booking validation enforces a 15-minute minimum notice and a 180-day maximum
+advance window. The public page initially displays 30 days. These are current
+release defaults, not per-host settings.
+
+The migration adds calendar event sequence numbers and per-recipient reminder
+delivery records. Do not deploy the new handlers before applying it.
+
+## Tests
+
+```bash
+npm test
+```
+
+`test/` runs the real handlers against an in-memory SQLite engine with the
+network stubbed: the booking lifecycle (slots, booking, the refusals, the race
+for one slot, reschedule, cancel, rate limiting), the reminder sweep, the
+calendar file, and wall-clock conversion across daylight-saving changes.
+`.github/workflows/test.yml` runs the same suite on every push and pull request.
 ## Tests
 
 ```bash
