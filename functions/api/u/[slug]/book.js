@@ -140,7 +140,7 @@ export async function onRequestPost({ params, request, env }) {
     organizer: u.email || env.FROM_EMAIL, attendee: email,
     alarmMinutes: reminders, sequence: 0,
   });
-  const site = (env.SITE_URL || "https://bookings.nahalabs.co.za").replace(/\\/+$/, "");
+  const site = (env.SITE_URL || "https://bookings.nahalabs.co.za").replace(/\/+$/, "");
   const guestMessage = {
     to: email,
     subject: `Confirmed: ${u.meeting_title || "Meeting"} with ${hostName} — ${whenGuest}`,

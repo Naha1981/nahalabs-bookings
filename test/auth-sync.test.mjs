@@ -21,7 +21,7 @@ const clerkProfile = (email, name = "Verified Host") => ({
 
 async function syncRequest(env, token, body, status = 200) {
   const result = await sync({
-    request: post("/api/clerk/sync", body, { authorization: \`Bearer \${token}\` }),
+    request: post("/api/clerk/sync", body, { authorization: `Bearer ${token}` }),
     env,
   });
   assert.equal(result.status, status);
