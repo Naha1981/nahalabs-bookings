@@ -134,7 +134,7 @@ test("rescheduling cannot use a time that is not on the host slot grid", async (
   assert.equal(created.status, 200);
   const moved = await manage(env, created.body.id, { action: "reschedule", date: futureDate(), start_min: 9 * 60 + 15 });
   assert.equal(moved.status, 400);
-  assert.match(moved.body.error, /bookable hours/);
+  assert.match(moved.body.error, /outside the host's hours/);
 });
 
 test("a time outside the host's hours is refused", async () => {

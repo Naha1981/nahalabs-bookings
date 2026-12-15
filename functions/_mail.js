@@ -38,7 +38,14 @@ export async function deliverMailOutboxItem(env, id) {
     .bind(id, now, now - 10 * 60 * 1000).run();
   if (!claim.meta || Number(claim.meta.changes) !== 1) {
     const fresh = await env.DB.prepare("SELECT status FROM mail_outbox WHERE id = ?1").bind(id).first();
-    return { ok: fresh && fresh.status === "sent", delivered: Boolean(fresh && fresh.status === "sent"), queued: true, id };
+    const status = fresh && fresh.status;
+    return {
+      ok: status === "sent",
+      delivered: status === "sent",
+      queued: status === "pending" || status === "sending",
+      failed: status === "failed" || !status,
+      id,
+    };
   }
 
   let message;

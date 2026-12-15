@@ -29,7 +29,7 @@ async function queueReminder(env, booking, offset, recipient, message) {
   const delivery = { booking_id: booking.id, offset_min: offset, recipient };
   try {
     const result = await queueAndSendMail(env, message, delivery);
-    return result.delivered ? "sent" : "pending";
+    return result.delivered ? "sent" : result.failed ? "failed" : "pending";
   } catch {
     await env.DB.prepare(`UPDATE reminder_deliveries SET status = 'pending'
         WHERE booking_id = ?1 AND offset_min = ?2 AND recipient = ?3 AND outbox_id IS NULL`)

@@ -492,7 +492,9 @@ async function dash() {
     if (r.ok) { $("#ae").textContent = ""; toast("Hours saved"); } else $("#ae").textContent = r.error || "Could not save.";
   };
   const bl = await api("/api/bookings");
-  const upcoming = (bl.bookings || []).filter(b => b.status !== "cancelled" && Number(b.start_ts) > Date.now());
+  const upcoming = (bl.bookings || [])
+    .filter(b => b.status !== "cancelled" && Number(b.start_ts) > Date.now())
+    .sort((a, b) => Number(a.start_ts) - Number(b.start_ts));
   $("#bl").innerHTML = upcoming.length ? upcoming.map(b => `<div class="bk"><div><span class="who">${esc(b.guest_name)}</span> <span class="mut">${esc(b.guest_email)}</span><br><span class="small mut">${esc(b.date)} at ${hm(b.start_min)} (${esc(tzLabel(u.timezone))}) · ${b.duration} min${b.notes ? " · " + esc(b.notes) : ""}</span></div><button class="btn btn-outline" data-c="${b.id}">Cancel</button></div>`).join("") : "No bookings.";
   document.querySelectorAll("[data-c]").forEach(btn => btn.onclick = async () => { if (confirm("Cancel this booking? The guest is told.")) { await api("/api/bookings/" + btn.dataset.c + "/cancel", {}); dash(); } });
 }

@@ -102,7 +102,9 @@ export async function onRequestPost({ params, request, env }) {
     const start = startTs(date, startMin, tz);
     if (Number.isFinite(b.start_ts) && b.start_ts <= Date.now())
       return json({ error: "A meeting that has already started cannot be rescheduled." }, 409);
-    if (!Number.isInteger(dur) || !withinBookingWindow(start))
+    if (!Number.isInteger(dur)) return json({ error: "Invalid meeting length." }, 400);
+    if (start <= Date.now()) return json({ error: "That time has already passed. Pick a later one." }, 400);
+    if (!withinBookingWindow(start))
       return json({ error: "Choose a time at least 15 minutes from now and within the next 180 days." }, 400);
     const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
     const windows = (await env.DB.prepare("SELECT start_min, end_min FROM availability WHERE user_id = ?1 AND weekday = ?2")
@@ -114,7 +116,7 @@ export async function onRequestPost({ params, request, env }) {
       if (Number.isInteger(n) && n >= 5 && n <= 240) step = n;
     } catch {}
     if (!isSlotOnGrid(windows, startMin, dur, step))
-      return json({ error: "That time is outside the host's bookable hours." }, 400);
+      return json({ error: "That time is outside the host's hours or slot interval." }, 400);
 
     if (googleConfigured(env)) {
       const ga = await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_check IS NOT NULL")

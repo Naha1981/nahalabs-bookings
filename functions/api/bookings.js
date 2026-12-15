@@ -7,7 +7,7 @@ export async function onRequestGet({ request, env }) {
 
   const res = (await env.DB.prepare(
     `SELECT id, date, start_min, duration, start_ts, guest_name, guest_email, notes, status, created_at, reminders
-       FROM bookings WHERE user_id = ?1 ORDER BY start_ts ASC LIMIT 200`).bind(user.id).all()).results || [];
+       FROM bookings WHERE user_id = ?1 ORDER BY start_ts DESC LIMIT 200`).bind(user.id).all()).results || [];
 
   return json({
     bookings: res.map(b => ({

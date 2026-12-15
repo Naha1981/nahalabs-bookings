@@ -67,9 +67,10 @@ export async function onRequestPost({ params, request, env }) {
 
   const tz = u.timezone || "Africa/Johannesburg";
   const start = startTs(date, startMin, tz);
-  if (!Number.isFinite(start) || !withinBookingWindow(start)) {
+  if (!Number.isFinite(start)) return json({ error: "Pick a valid time." }, 400);
+  if (start <= Date.now()) return json({ error: "That time has already passed." }, 400);
+  if (!withinBookingWindow(start))
     return json({ error: "Choose a time at least 15 minutes from now and within the next 180 days." }, 400);
-  }
 
   let offered = [];
   try { offered = JSON.parse(u.durations || "[30]"); } catch { offered = [30]; }
@@ -85,7 +86,7 @@ export async function onRequestPost({ params, request, env }) {
     const n = Number(hs && hs.slot_min);
     if (Number.isInteger(n) && n >= 5 && n <= 240) step = n;
   } catch {}
-  if (!isSlotOnGrid(windows, startMin, dur, step)) return json({ error: "That time is outside the host's bookable hours." }, 400);
+  if (!isSlotOnGrid(windows, startMin, dur, step)) return json({ error: "That time is outside the host's hours or slot interval." }, 400);
 
   let googleAccount = null;
   if (googleConfigured(env)) {

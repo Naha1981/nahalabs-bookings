@@ -69,7 +69,7 @@ export const jsonResponse = (obj, status = 200) =>
 // Replaces fetch for the duration of a test file. Everything the code may call
 // is recorded, so a test can assert what was sent to whom.
 export function mockNetwork() {
-  const state = { mails: [], google: [], failMail: 0, jwk: null, unexpected: [] };
+  const state = { mails: [], google: [], failMail: 0, jwk: null, clerkUser: null, unexpected: [] };
   globalThis.fetch = async (url, init = {}) => {
     const u = String(url);
     const method = String(init.method || "GET").toUpperCase();
@@ -81,6 +81,10 @@ export function mockNetwork() {
       }
       state.mails.push(payload);
       return jsonResponse({ id: `mail_${state.mails.length}` });
+    }
+    if (u.startsWith("https://api.clerk.com/v1/users/")) {
+      if (!state.clerkUser) return jsonResponse({ message: "missing test Clerk user" }, 404);
+      return jsonResponse(state.clerkUser);
     }
     if (u === "https://oauth2.googleapis.com/token") return jsonResponse({ access_token: "google-access-token" });
     if (u.startsWith("https://www.googleapis.com/calendar/v3/")) {
