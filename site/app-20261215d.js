@@ -400,7 +400,13 @@ async function dash() {
   if (!me2.ok) return go("/login");
   navPrivate(); footer();
   const u = me2.user, base = u.site_url || location.origin, link = base + "/u/" + u.slug;
-  const tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : ["Africa/Johannesburg"]);
+  const tzsAll = (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : ["Africa/Johannesburg"]);
+  // The account's own zone may be a real IANA name that is not in the picker's
+  // list (UTC and the older aliases are not). It is still the zone that is saved
+  // and used, so it has to be an option, or the picker silently shows the first
+  // zone in the list and a save would write the wrong one.
+  const savedTz = (u.timezone && String(u.timezone).trim()) || (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "Africa/Johannesburg"; } catch (e) { return "Africa/Johannesburg"; } })();
+  const tzs = tzsAll.includes(savedTz) ? tzsAll : [savedTz, ...tzsAll];
   const av = {}; (me.availability || []).forEach(r => { (av[r.weekday] = av[r.weekday] || []).push(r); });
   const order = [1, 2, 3, 4, 5, 6, 0];
   app.innerHTML = `<div class="dash">
@@ -423,7 +429,7 @@ async function dash() {
       <div class="card"><h2>Your details</h2>
         <div class="field"><label for="dn">Display name</label><input class="input" id="dn" value="${esc(u.display_name)}"></div>
         <div class="field"><label for="ml">Meeting location or video link</label><input class="input" id="ml" value="${esc(u.meeting_location || "")}" placeholder="Video link, address, or phone number"></div>
-        <div class="field"><label for="tz">Time zone</label><select class="input" id="tz">${tzs.map(z => `<option ${z === u.timezone ? "selected" : ""}>${z}</option>`).join("")}</select></div>
+        <div class="field"><label for="tz">Time zone</label><select class="input" id="tz">${tzs.map(z => `<option ${z === savedTz ? "selected" : ""}>${z}</option>`).join("")}</select></div>
         <div class="field"><label for="sl">Link name</label><input class="input" id="sl" value="${esc(u.slug)}"></div>
         <div class="field"><label for="si">Slots start every</label>
           <select class="input" id="si">${[10, 15, 20, 30, 45, 60, 90, 120].map(n => `<option value="${n}" ${n === (u.slot_min || 15) ? "selected" : ""}>${n} minutes</option>`).join("")}</select>
@@ -452,7 +458,15 @@ async function dash() {
     else if (gq === "error") toast("Google Calendar did not connect. You can try again later.");
     history.replaceState(null, "", location.pathname);
   }
-  const setLen = v => { const el = $("#dm"); if (el) el.value = v; };
+  const syncDur = () => {
+    const el = $("#dm"); const v = el ? +el.value : 0;
+    [["#q15", 15], ["#q30", 30], ["#q60", 60]].forEach(([sel, n]) => {
+      const b = $(sel); if (b) b.className = "btn " + (v === n ? "btn-dark" : "btn-outline");
+    });
+  };
+  const setLen = v => { const el = $("#dm"); if (el) el.value = v; syncDur(); };
+  if ($("#dm")) { $("#dm").addEventListener("input", syncDur); $("#dm").addEventListener("change", syncDur); }
+  syncDur();
   if ($("#q15")) $("#q15").onclick = () => setLen(15);
   if ($("#q30")) $("#q30").onclick = () => setLen(30);
   if ($("#q60")) $("#q60").onclick = () => setLen(60);
