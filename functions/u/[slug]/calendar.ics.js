@@ -1,9 +1,9 @@
 import { feedToken, buildIcs } from "../../_lib.js";
 export async function onRequestGet({ params, request, env }) {
   const t = new URL(request.url).searchParams.get("t") || "";
-  const u = await env.DB.prepare("SELECT u.id, u.slug, u.display_name, u.name, u.email, u.timezone, u.meeting_title,
+  const u = await env.DB.prepare(`SELECT u.id, u.slug, u.display_name, u.name, u.email, u.timezone, u.meeting_title,
       COALESCE(h.meeting_location,'') AS meeting_location
-      FROM users u LEFT JOIN host_settings h ON h.user_id = u.id WHERE u.slug = ?1")
+      FROM users u LEFT JOIN host_settings h ON h.user_id = u.id WHERE u.slug = ?1`)
     .bind(params.slug).first();
   if (!u || t !== (await feedToken(u.id, env))) return new Response("Not found", { status: 404 });
   const rows = (await env.DB.prepare(`SELECT * FROM bookings WHERE user_id = ?1 AND status = 'confirmed'
