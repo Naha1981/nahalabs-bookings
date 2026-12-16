@@ -7,7 +7,7 @@ This is not a Calendly or Cal.com replacement. Team and group bookings, payments
 ## Current release status
 
 - The code has local automated tests; run `npm run check && npm test` before release.
-- `migrations/2026-12-16-release-hardening.sql` is **not applied automatically** and must be checked/applied to an existing D1 database before deploying code that uses the new columns.
+- `migrations/2026-12-15-client-release.sql` and `migrations/2026-12-16-release-hardening.sql` are **not applied automatically**. Check migration history and apply any missing migrations in order before deploying code that uses their columns.
 - `./deploy.sh` has not been run from this worktree. No production deployment or live provider test is implied.
 - Clerk, Resend, Turnstile, Google Calendar, the reminder scheduler and calendar-client behavior need environment-specific verification.
 - Privacy and terms are not published yet. Do not submit sensitive information until those notices have been reviewed and published.
@@ -20,7 +20,7 @@ This is not a Calendly or Cal.com replacement. Team and group bookings, payments
 | API | Cloudflare Pages Functions in `functions/`. |
 | Database | Cloudflare D1 / SQLite; fresh schema in `schema.sql`. |
 | Authentication | Clerk email-code sign-in; the API verifies Clerk sessions and account identity. |
-| Email | Resend; booking messages are attempted immediately and queued messages can be retried. A provider accepting a message is not proof of delivery. |
+| Email | Resend; messages are written to a durable outbox, attempted immediately, then retried with backoff. Provider acceptance is not proof of inbox delivery. |
 | Abuse checks | Cloudflare Turnstile plus IP, host and recipient rate limits. Production booking creation fails closed if required Turnstile configuration or verification is unavailable. |
 | Calendar | `.ics` attachments, a private host calendar feed, and optional Google Calendar code behind `GOOGLE_CONNECT_ON=1`. The Google integration is disabled by default and is not live-tested here. |
 
@@ -30,7 +30,7 @@ This is not a Calendly or Cal.com replacement. Team and group bookings, payments
 - Host time zones are stored with weekly wall-clock availability. Bookings store an authoritative `start_ts`; the guest's valid IANA time zone is preserved separately for guest-facing messages.
 - Hosts can set minimum notice and a maximum booking horizon. The API enforces both when showing and writing slots; the dashboard controls them.
 - Booking updates increment `ics_sequence`, so a new calendar invitation supersedes the previous revision and a cancellation can withdraw it.
-- Reminder delivery is recipient-level and idempotent with exponential retry delays. The reminder endpoint accepts GET or POST and prefers the `x-reminder-key` header. It temporarily retains the old `?key=` form and, when configured, the legacy `REMINDER_KEY` secret for the existing external scheduler. Move that scheduler to the header because query values may be logged. Existing calendar-feed URLs signed with `REMINDER_KEY` also remain valid only while that legacy secret is configured; replace them with the current link before removing the secret. A scheduled sweep also drains only email-outbox retries whose `next_attempt_at` is due.
+- Reminder delivery is tracked per recipient. Both scheduled endpoints accept POST and support a bearer secret or `x-reminder-key`; GET temporarily retains the old `?key=` form for compatibility. A Durable Object Worker calls `/api/cron/reminders` and `/api/cron/outbox` every five minutes. Keep `REMINDER_KEY` only while migrating an existing scheduler or private calendar-feed subscription; query values may be logged, and feeds signed by the legacy key stop working when it is removed.
 - Cancellation and booking screens distinguish provider-accepted, queued-for-retry and failed email attempts; none claim that the message reached an inbox.
 - Public manage links are bearer links based on an unguessable booking ID. Treat them like private links and do not publish them.
 
@@ -52,7 +52,8 @@ This is not a Calendly or Cal.com replacement. Team and group bookings, payments
 | `/api/b/[id]` | GET/POST | Views, reschedules or cancels a booking through its private bearer link. |
 | `/api/b/[id]/calendar.ics` | GET | Downloads an individual confirmed booking as an `.ics` file. |
 | `/u/[slug]/calendar.ics` | GET | Private host feed, signed with `APP_SIGNING_KEY`. |
-| `/api/cron/reminders` | GET/POST | Protected reminder and outbox sweep (`x-reminder-key: $REMINDER_CRON_KEY`). |
+| `/api/cron/reminders` | GET/POST | Protected reminder sweep (`x-reminder-key` or bearer token; legacy GET `?key=` during transition). |
+| `/api/cron/outbox` | GET/POST | Protected retry of due durable mail-outbox jobs. |
 | `/api/google/start` | GET | Starts optional Google OAuth when enabled. |
 | `/api/google/callback` | GET | Validates OAuth state and stores the authorized account. |
 | `/api/google/disconnect` | POST | Removes the host's Google connection. |
@@ -61,7 +62,7 @@ This is not a Calendly or Cal.com replacement. Team and group bookings, payments
 
 `schema.sql` describes a **new** database. Do not apply it wholesale to an existing production database.
 
-For an existing database, inspect its migration history first. The release-hardening migration is intended to follow `migrations/2026-12-14-slot-interval.sql` and adds booking revisions, notice/horizon fields, recipient-level reminder state and mail retry columns/indexes. It is a one-time migration; back up the D1 database, confirm the target columns are absent, and check for duplicate non-null `clerk_user_id` values before applying it (the new unique index will reject duplicates). It is not idempotent for the `ALTER TABLE` statements.
+For an existing database, inspect its migration history first. Apply any missing migrations in this order: `migrations/2026-12-14-slot-interval.sql`, `migrations/2026-12-15-client-release.sql`, then `migrations/2026-12-16-release-hardening.sql`. The 15 Dec migration adds booking revision numbers and recipient-level reminder-delivery tracking; the 16 Dec migration adds booking-window settings, per-recipient reminder state and mail retry columns/indexes. Back up D1, confirm the target columns are absent, and check for duplicate non-null `clerk_user_id` values before applying the hardening migration (its unique index will reject duplicates). These `ALTER TABLE` statements are one-time operations and are not idempotent.
 
 Duplicate-ID preflight:
 
@@ -80,10 +81,12 @@ export D1_DATABASE_NAME=nahalabs-bookings
 npx wrangler d1 execute "$D1_DATABASE_NAME" --remote \
   --file migrations/2026-12-14-slot-interval.sql
 npx wrangler d1 execute "$D1_DATABASE_NAME" --remote \
+  --file migrations/2026-12-15-client-release.sql
+npx wrangler d1 execute "$D1_DATABASE_NAME" --remote \
   --file migrations/2026-12-16-release-hardening.sql
 ```
 
-If the slot-interval migration is already recorded/applied, do not run it again. Never run a schema migration against production as part of an unreviewed deploy.
+If any migration in this sequence is already recorded/applied, do not run it again; continue only with the next missing migration. Never run a schema migration against production as part of an unreviewed deploy.
 
 ## Configuration and secrets
 
@@ -96,9 +99,18 @@ The deploy helper requires:
 - Clerk: `CLERK_ISSUER`, `CLERK_SECRET_KEY`. The browser publishable key is public and remains in `site/index.html` for the configured Clerk frontend.
 - Protection: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`; production uses `TURNSTILE_REQUIRED=1` and `TEST_MODE=0`.
 - Booking security: `APP_SIGNING_KEY`, `REMINDER_CRON_KEY`; optional legacy `REMINDER_KEY` only during migration of the scheduler and any existing calendar-feed URLs signed with the old key.
-- Optional Google Calendar: keep `GOOGLE_CONNECT_ON=0` until OAuth callback URLs, consent/scopes, account persistence, read/write behavior and user-facing disclosures have been separately checked. If set to `1`, provide `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+- Optional Google Calendar: keep `GOOGLE_CONNECT_ON=0` until OAuth callback URLs, consent/scopes, account persistence, read/write behavior and user-facing disclosures have been separately checked. If set to `1`, provide `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. `GOOGLE_OAUTH_STATE_KEY` can optionally separate OAuth-state signing from the app key.
 
 `npm run deploy` invokes `deploy.sh`/`scripts/deploy.py`. The helper builds a temporary Wrangler config, passes secret values to Wrangler on stdin, configures production and preview secrets, then deploys the `site/` Pages bundle. It does **not** apply migrations, configure a scheduler, test a provider, or verify the production site. Use this reviewed helper rather than a raw Pages deploy so required public variables and secrets are not accidentally omitted. Run it only after confirming project, branch, account and database IDs.
+
+The Durable Object scheduler is a separate Worker in `reminder-worker/`. Its `PAGES_API_BASE` must be the intended Pages origin. Set Worker secret `CRON_SECRET` to the same value as Pages `REMINDER_CRON_KEY`, then deploy it separately (after the database migrations and Pages endpoints are ready):
+
+```bash
+npx wrangler secret put CRON_SECRET --config reminder-worker/wrangler.toml
+npx wrangler deploy --config reminder-worker/wrangler.toml
+```
+
+The Worker arms a Durable Object alarm and runs both protected endpoints every five minutes; its control routes (including `/last` and `/run`) also require `Authorization: Bearer $CRON_SECRET`. Verify `/last` and the endpoint responses after setup. Do not run these commands until deployment is explicitly approved. The Pages deploy helper does not install or configure this Worker.
 
 ## Local verification
 
@@ -117,7 +129,7 @@ The tests use an in-memory SQLite database and stubbed network calls. They cover
 2. Verify and back up the existing D1 database; apply only the missing migrations in order.
 3. Check every environment-specific value and required sender/site verification in Cloudflare, Clerk, Resend and Turnstile.
 4. Keep Google disabled unless its separate OAuth and calendar tests are complete.
-5. Configure a scheduler to call `/api/cron/reminders` with `x-reminder-key`; migrate existing calendar-feed subscriptions to their current dashboard links as well. Remove `REMINDER_KEY` only after both the scheduler and feed subscriptions have moved; then delete that legacy secret from the Cloudflare production and preview environments. Verify cadence and first-run behavior without sending stale reminders.
+5. Deploy the Durable Object Worker with `CRON_SECRET` matching Pages `REMINDER_CRON_KEY`, then verify both scheduled endpoints and the five-minute cadence. Migrate any old external scheduler to the Worker and migrate existing calendar-feed subscriptions to their current dashboard links. Remove `REMINDER_KEY` only after both have moved; then delete that legacy secret from Pages production and preview. Verify first-run behavior without sending stale reminders.
 6. Deploy only after an explicit release decision. Test with controlled accounts and mailboxes, confirm a guest-time-zone booking end-to-end, verify guest and host messages, calendar files/feed, reschedule, cancellation and reminder retries, and inspect logs.
 7. Publish reviewed privacy and terms notices before inviting public use.
 

@@ -376,6 +376,17 @@ test("the host cancels from the dashboard", async () => {
   await connectGoogle(env);
   const created = await book(env, guestPayload(futureDate(), { guest_email: "hostcancel@test.co.za" }));
   await env.DB.prepare("UPDATE bookings SET google_event_id = 'evt_5' WHERE id = ?1").bind(created.body.id).run();
+  await env.DB.prepare("INSERT INTO reminders_sent (booking_id, offset_min, sent_at) VALUES (?1, 15, 1)")
+    .bind(created.body.id).run();
+  const staleReminderId = `reminder:${created.body.id}:0:15:guest`;
+  await env.DB.prepare(`INSERT INTO mail_outbox
+      (id, ts, to_email, subject, payload, attempts, status, next_attempt_at)
+    VALUES (?1, ?2, 'hostcancel@test.co.za', 'Old reminder', ?3, 0, 'pending', ?2)`)
+    .bind(staleReminderId, Date.now(), JSON.stringify({ to: "hostcancel@test.co.za", subject: "Old reminder", text: "Old time" })).run();
+  await env.DB.prepare(`INSERT INTO reminder_deliveries
+      (booking_id, offset_min, recipient, status, outbox_id, created_at)
+    VALUES (?1, 15, 'guest', 'pending', ?2, ?3)`)
+    .bind(created.body.id, staleReminderId, Date.now()).run();
 
   const res = await hostCancel({
     params: { id: created.body.id },
@@ -388,6 +399,14 @@ test("the host cancels from the dashboard", async () => {
   assert.match(toGuest.subject, /^Cancelled: Intro call/);
   assert.match(toGuest.text, /https:\/\/bookings\.test\/u\/thabo/);
   assert.doesNotMatch(toGuest.text, /bookings\.test\/\/u/);
+  const reminders = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = ?1")
+    .bind(created.body.id).first();
+  const deliveries = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminder_deliveries WHERE booking_id = ?1")
+    .bind(created.body.id).first();
+  const stale = await env.DB.prepare("SELECT status FROM mail_outbox WHERE id = ?1").bind(staleReminderId).first();
+  assert.equal(Number(reminders.n), 0);
+  assert.equal(Number(deliveries.n), 0);
+  assert.equal(stale.status, "failed");
   assert.ok(net.google.some((g) => g.method === "DELETE" && g.url.includes("/events/evt_5")));
 });
 
@@ -487,6 +506,26 @@ test("an incomplete Google connection does not silently bypass availability chec
   assert.equal(available.status, 503);
   const result = await book(env, guestPayload(date, { guest_email: "calendar-incomplete@test.co.za" }));
   assert.equal(result.status, 503);
+});
+
+test("a disabled Google connection is ignored even when an old account row exists", async () => {
+  const env = makeEnv({ GOOGLE_CONNECT_ON: "0" });
+  await seedHost(env, { slotMin: 30 });
+  await connectGoogle(env);
+  const date = futureDate(89);
+  const googleCalls = net.google.length;
+  net.freeBusyFailure = true;
+  try {
+    const available = await slots(env, { date });
+    assert.equal(available.status, 200);
+    assert.ok(available.body.slots.length > 0);
+    const result = await book(env, guestPayload(date, { guest_email: "calendar-disabled@test.co.za" }));
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.google_event, false);
+    assert.equal(net.google.length, googleCalls, "disabled integration makes no Google API calls");
+  } finally {
+    net.freeBusyFailure = false;
+  }
 });
 
 test("the host's time zone is validated before it is saved", async () => {

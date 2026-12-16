@@ -10,6 +10,7 @@ CREATE TABLE google_accounts (user_id TEXT PRIMARY KEY, email TEXT, refresh_toke
 CREATE TABLE mail_outbox (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, to_email TEXT, subject TEXT, payload TEXT, attempts INTEGER DEFAULT 0, last_error TEXT, status TEXT DEFAULT 'pending', sent_at INTEGER, claimed_at INTEGER, next_attempt_at INTEGER);
 CREATE TABLE mail_events (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, to_email TEXT, subject TEXT, attempts INTEGER, status TEXT, error TEXT);
 CREATE TABLE reminders_sent (booking_id TEXT NOT NULL, offset_min INTEGER NOT NULL, sent_at INTEGER NOT NULL, guest_status TEXT NOT NULL DEFAULT 'sent', host_status TEXT NOT NULL DEFAULT 'sent', guest_sent_at INTEGER, host_sent_at INTEGER, guest_claimed_at INTEGER, host_claimed_at INTEGER, PRIMARY KEY (booking_id, offset_min));
+CREATE TABLE reminder_deliveries (booking_id TEXT NOT NULL, offset_min INTEGER NOT NULL, recipient TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', outbox_id TEXT, created_at INTEGER NOT NULL, sent_at INTEGER, PRIMARY KEY (booking_id, offset_min, recipient));
 CREATE TABLE sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
 CREATE TABLE password_resets (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL, used INTEGER DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE ratelimit (key TEXT NOT NULL, ts INTEGER);
@@ -20,3 +21,4 @@ CREATE INDEX IF NOT EXISTS idx_bookings_user_start ON bookings(user_id, start_ts
 CREATE INDEX IF NOT EXISTS idx_bookings_user_date ON bookings(user_id, date, status, start_min);
 CREATE INDEX IF NOT EXISTS idx_bookings_status_start ON bookings(status, start_ts);
 CREATE INDEX IF NOT EXISTS idx_ratelimit_key_ts ON ratelimit(key, ts);
+CREATE INDEX IF NOT EXISTS idx_reminder_deliveries_status ON reminder_deliveries(status, created_at);

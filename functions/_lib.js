@@ -136,101 +136,33 @@ export function whenIn(ts, tz) {
   return `${day} at ${time} (${String(zone).replace(/_/g, " ")})`;
 }
 
-// ---- mail and durable recipient-level outbox ----
-const MAX_MAIL_ATTEMPTS = 8;
-const MAIL_RETRY_BASE_MS = 60 * 1000;
-const MAIL_RETRY_MAX_MS = 60 * 60 * 1000;
-const mailRetryAt = (attempts) => Date.now() + Math.min(MAIL_RETRY_MAX_MS, MAIL_RETRY_BASE_MS * (2 ** Math.max(0, attempts - 1)));
-
-async function deliverMail(env, payload, idempotencyKey) {
+// ---- mail delivery ----
+// Durable queuing and retry lives in functions/_mail.js. This helper only
+// performs one provider request; the outbox supplies the stable idempotency key.
+export async function sendMail(env, { to, subject, text, icsName, ics, from, replyTo, idempotencyKey }) {
+  if (!env.RESEND_API_KEY || !to) return { ok: false, error: "mail not configured" };
+  const body = { from: from || env.FROM_EMAIL, to: [to], subject, text };
+  if (replyTo) body.reply_to = replyTo;
+  if (ics) {
+    const method = ics.includes("METHOD:CANCEL") ? "CANCEL" : "REQUEST";
+    body.attachments = [{
+      filename: icsName || "invite.ics",
+      content: btoa(unescape(encodeURIComponent(ics))),
+      content_type: `text/calendar; charset=UTF-8; method=${method}`,
+    }];
+  }
   try {
     const headers = { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" };
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
     const response = await fetch("https://api.resend.com/emails", {
-      method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
+      method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
     });
-    const text = await response.text();
-    return { ok: response.ok, error: response.ok ? null : text.slice(0, 300) };
+    const payload = await response.json().catch(() => ({}));
+    return { ok: response.ok, id: payload.id || null,
+      error: response.ok ? null : JSON.stringify(payload).slice(0, 300) };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e).slice(0, 300) };
   }
-}
-
-// Queue first, then try immediately. A failed or interrupted provider call can
-// be retried safely with the same recipient-level Resend idempotency key.
-export async function sendMail(env, { to, subject, text, icsName, ics, from, replyTo, idempotencyKey }) {
-  if (!env.RESEND_API_KEY || !to) return { ok: false, queued: false, error: "mail not configured" };
-  const body = { from: from || env.FROM_EMAIL, to: [to], subject, text };
-  if (replyTo) body.reply_to = replyTo;
-  if (ics) body.attachments = [{ filename: icsName, content: btoa(unescape(encodeURIComponent(ics))) }];
-  const id = idempotencyKey || crypto.randomUUID();
-  let stored = false;
-  try {
-    await env.DB.prepare(`INSERT OR IGNORE INTO mail_outbox
-      (id, ts, to_email, subject, payload, attempts, last_error, status, sent_at, claimed_at, next_attempt_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL, 'pending', NULL, NULL, ?2)`)
-      .bind(id, Date.now(), to, subject, JSON.stringify(body)).run();
-    const row = await env.DB.prepare("SELECT status, attempts, last_error, next_attempt_at FROM mail_outbox WHERE id = ?1").bind(id).first();
-    stored = Boolean(row);
-    if (row && row.status === "sent") return { ok: true, queued: false, deduplicated: true };
-    if (row && row.status === "failed") return { ok: false, queued: false, error: row.last_error || "mail retry limit reached" };
-    if (row && (row.status === "sending" || Number(row.next_attempt_at || 0) > Date.now()))
-      return { ok: false, queued: true, deferred: true, error: row.last_error || "mail retry is scheduled" };
-  } catch (e) {
-    stored = false; // attempt once if the queue is unavailable
-  }
-
-  const result = await deliverMail(env, body, id);
-  if (stored) {
-    const attempts = await env.DB.prepare("SELECT attempts FROM mail_outbox WHERE id = ?1").bind(id).first();
-    const n = Number(attempts && attempts.attempts || 0) + 1;
-    try {
-      await env.DB.prepare(`UPDATE mail_outbox SET attempts = ?1, last_error = ?2, status = ?3,
-        sent_at = ?4, claimed_at = NULL, next_attempt_at = ?5 WHERE id = ?6`)
-        .bind(n, result.error, result.ok ? "sent" : n >= MAX_MAIL_ATTEMPTS ? "failed" : "pending",
-          result.ok ? Date.now() : null, result.ok ? null : mailRetryAt(n), id).run();
-    } catch (e) {}
-  }
-  return { ...result, queued: Boolean(stored && !result.ok) };
-}
-
-export async function flushMailOutbox(env, limit = 50) {
-  if (!env.RESEND_API_KEY) return { sent: 0, failed: 0, checked: 0 };
-  const now = Date.now();
-  const cutoff = now - 10 * 60 * 1000;
-  const maxRows = Math.max(1, Math.min(100, Number(limit) || 50));
-  let rows = [];
-  try {
-    rows = (await env.DB.prepare(`SELECT id, payload, attempts FROM mail_outbox
-      WHERE attempts < ?1 AND ((status = 'pending' AND COALESCE(next_attempt_at,0) <= ?2)
-        OR (status = 'sending' AND COALESCE(claimed_at,0) < ?3))
-      ORDER BY ts LIMIT ?4`).bind(MAX_MAIL_ATTEMPTS, now, cutoff, maxRows).all()).results || [];
-  } catch (e) { return { sent: 0, failed: 0, checked: 0, unavailable: true }; }
-  let sent = 0, failed = 0;
-  for (const row of rows) {
-    const claim = await env.DB.prepare(`UPDATE mail_outbox SET status = 'sending', claimed_at = ?2
-      WHERE id = ?1 AND attempts < ?4 AND ((status = 'pending' AND COALESCE(next_attempt_at,0) <= ?2)
-        OR (status = 'sending' AND COALESCE(claimed_at,0) < ?3))`)
-      .bind(row.id, now, cutoff, MAX_MAIL_ATTEMPTS).run();
-    if (!claim.meta || Number(claim.meta.changes) !== 1) continue;
-    let payload;
-    try { payload = JSON.parse(row.payload); }
-    catch (e) {
-      await env.DB.prepare(`UPDATE mail_outbox SET status = 'failed', last_error = ?1,
-        claimed_at = NULL, next_attempt_at = NULL WHERE id = ?2`)
-        .bind("Invalid queued payload", row.id).run();
-      failed++;
-      continue;
-    }
-    const result = await deliverMail(env, payload, row.id);
-    const attempts = Number(row.attempts || 0) + 1;
-    await env.DB.prepare(`UPDATE mail_outbox SET attempts = ?1, last_error = ?2, status = ?3,
-      sent_at = ?4, claimed_at = NULL, next_attempt_at = ?5 WHERE id = ?6`)
-      .bind(attempts, result.error, result.ok ? "sent" : attempts >= MAX_MAIL_ATTEMPTS ? "failed" : "pending",
-        result.ok ? Date.now() : null, result.ok ? null : mailRetryAt(attempts), row.id).run();
-    if (result.ok) sent++; else failed++;
-  }
-  return { sent, failed, checked: rows.length };
 }
 
 export async function verifyTurnstile(request, token, env) {

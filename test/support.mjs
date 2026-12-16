@@ -79,7 +79,7 @@ export const jsonResponse = (obj, status = 200) =>
 
 export function mockNetwork() {
   const state = {
-    mails: [], google: [], turnstile: [], failMail: 0, jwk: null, unexpected: [],
+    mails: [], google: [], turnstile: [], failMail: 0, jwk: null, unexpected: [], clerkUser: null,
     turnstileResult: { success: true, action: "booking", hostname: "bookings.test" },
     mailKeys: new Map(), clerkUsers: {}, busyIntervals: [], freeBusyFailure: false,
   };
@@ -107,7 +107,7 @@ export function mockNetwork() {
     }
     if (u.startsWith("https://api.clerk.com/v1/users/")) {
       const id = decodeURIComponent(u.slice("https://api.clerk.com/v1/users/".length));
-      const user = state.clerkUsers[id] || {
+      const user = state.clerkUsers[id] || (state.clerkUser && state.clerkUser.id === id ? state.clerkUser : null) || {
         id,
         primary_email_address_id: `email_${id}`,
         email_addresses: [{ id: `email_${id}`, email_address: id === "user_host" ? "host@test.co.za" : `${id}@test.co.za`, verification: { status: "verified" } }],

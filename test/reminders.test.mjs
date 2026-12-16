@@ -6,6 +6,8 @@ import { makeEnv, mockNetwork, seedHost, futureDate, post } from "./support.mjs"
 import { onRequestPost as sweep } from "../functions/api/cron/reminders.js";
 import { onRequestPost as bookPost } from "../functions/api/u/[slug]/book.js";
 import { onRequestPost as managePost } from "../functions/api/b/[token].js";
+import { onRequestPost as outboxSweep } from "../functions/api/cron/outbox.js";
+import { queueAndSendMail } from "../functions/_mail.js";
 
 const net = mockNetwork();
 
@@ -50,6 +52,33 @@ test("the existing scheduler's legacy query key remains compatible while headers
     }), env,
   });
   assert.equal(headerWins.status, 404, "a bad header cannot fall back to a valid but log-prone query secret");
+});
+
+test("the new reminder sweep resumes an outbox job queued by the previous version", async () => {
+  const env = makeEnv();
+  await seedHost(env);
+  const due = await seedDueBooking(env);
+  const oldId = "legacy_outbox_guest_1";
+  const meta = { booking_id: due.id, offset_min: 15, recipient: "guest" };
+  await env.DB.prepare(`INSERT INTO mail_outbox
+      (id, ts, to_email, subject, payload, attempts, status)
+    VALUES (?1, ?2, 'lerato@test.co.za', 'Old reminder', ?3, 0, 'pending')`)
+    .bind(oldId, Date.now(), JSON.stringify({ to: "lerato@test.co.za", subject: "Old reminder", text: "Queued before release.", reminder_delivery: meta })).run();
+  await env.DB.prepare(`INSERT INTO reminder_deliveries
+      (booking_id, offset_min, recipient, status, outbox_id, created_at)
+    VALUES (?1, 15, 'guest', 'pending', ?2, ?3)`)
+    .bind(due.id, oldId, Date.now()).run();
+
+  const before = net.mailsTo("lerato@test.co.za").length;
+  const result = await runSweep(env);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.sent, 1);
+  const oldJob = await env.DB.prepare("SELECT status FROM mail_outbox WHERE id = ?1").bind(oldId).first();
+  assert.equal(oldJob.status, "sent");
+  assert.equal(net.mailsTo("lerato@test.co.za").length, before + 1, "the old job is resumed, not duplicated");
+  const deliveries = await env.DB.prepare(`SELECT status FROM reminder_deliveries
+      WHERE booking_id = ?1 AND offset_min = 15 AND recipient = 'guest'`).bind(due.id).first();
+  assert.equal(deliveries.status, "sent");
 });
 
 test("a due reminder goes to the guest in the guest's zone and to the host in theirs", async () => {
@@ -138,8 +167,18 @@ test("moving a booking re-arms its reminder at the new time", async () => {
   const booking = await created.json();
   assert.equal(booking.ok, true, JSON.stringify(booking));
 
-  // Pretend the reminder for the old time already went out.
+  // Simulate both the legacy completion marker and a reminder retry already
+  // queued for the old time. Rescheduling must retire all three records.
   await env.DB.prepare("INSERT INTO reminders_sent (booking_id, offset_min, sent_at) VALUES (?1, 15, 1)").bind(booking.id).run();
+  const staleId = `reminder:${booking.id}:0:15:guest`;
+  await env.DB.prepare(`INSERT INTO mail_outbox
+      (id, ts, to_email, subject, payload, attempts, status, next_attempt_at)
+    VALUES (?1, ?2, 'lerato@test.co.za', 'Old reminder', ?3, 0, 'pending', ?2)`)
+    .bind(staleId, Date.now(), JSON.stringify({ to: "lerato@test.co.za", subject: "Old reminder", text: "Old time" })).run();
+  await env.DB.prepare(`INSERT INTO reminder_deliveries
+      (booking_id, offset_min, recipient, status, outbox_id, created_at)
+    VALUES (?1, 15, 'guest', 'pending', ?2, ?3)`)
+    .bind(booking.id, staleId, Date.now()).run();
 
   const moved = await managePost({
     params: { token: booking.id },
@@ -150,4 +189,43 @@ test("moving a booking re-arms its reminder at the new time", async () => {
 
   const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = ?1").bind(booking.id).first();
   assert.equal(Number(left.n), 0, "the old mark is cleared, so the new time reminds again");
+  const deliveries = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminder_deliveries WHERE booking_id = ?1").bind(booking.id).first();
+  assert.equal(Number(deliveries.n), 0, "the previous recipient-level delivery row is cleared");
+  const stale = await env.DB.prepare("SELECT status FROM mail_outbox WHERE id = ?1").bind(staleId).first();
+  assert.equal(stale.status, "failed", "a queued reminder for the old time is cancelled");
+
+  const before = net.mailsTo("lerato@test.co.za").length;
+  const drained = await outboxSweep({
+    request: new Request("https://bookings.test/api/cron/outbox", {
+      method: "POST", headers: { authorization: `Bearer ${KEY}` },
+    }), env,
+  });
+  assert.equal((await drained.json()).sent, 0);
+  assert.equal(net.mailsTo("lerato@test.co.za").length, before, "the old-time reminder is not delivered after moving");
+});
+
+test("the separate outbox endpoint is protected and drains only due retries", async () => {
+  const env = makeEnv();
+  net.failMail = 1;
+  const first = await queueAndSendMail(env, {
+    to: "retry@test.co.za", subject: "Retry check", text: "A durable message.",
+    idempotencyKey: "test-outbox-retry-1",
+  });
+  assert.equal(first.queued, true);
+  await env.DB.prepare("UPDATE mail_outbox SET next_attempt_at = 0 WHERE id = ?1")
+    .bind("test-outbox-retry-1").run();
+
+  const unauthorized = await outboxSweep({
+    request: new Request("https://bookings.test/api/cron/outbox", { method: "POST" }), env,
+  });
+  assert.equal(unauthorized.status, 404);
+  const response = await outboxSweep({
+    request: new Request("https://bookings.test/api/cron/outbox", {
+      method: "POST", headers: { authorization: `Bearer ${KEY}` },
+    }), env,
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.sent, 1);
+  assert.equal(net.mailsTo("retry@test.co.za").length, 1);
 });

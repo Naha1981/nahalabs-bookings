@@ -1,5 +1,6 @@
-import { json, hhmm, startTs, dateOk, sendMail, buildIcs, whenIn, tzOk } from "../../_lib.js";
-import { busyIntervals, updateEvent, deleteEvent, writerToken } from "../../_google.js";
+import { json, hhmm, startTs, dateOk, buildIcs, whenIn, tzOk } from "../../_lib.js";
+import { busyIntervals, updateEvent, deleteEvent, writerToken, googleConfigured } from "../../_google.js";
+import { queueAndSendMail } from "../../_mail.js";
 
 const deliveryState = (address, result) => !address ? "not_applicable" : result && result.ok ? "accepted" : result && result.queued ? "queued" : "failed";
 
@@ -41,11 +42,21 @@ function remindersOf(raw) {
 }
 
 async function googleAvailability(env, userId, start, end) {
+  if (!googleConfigured(env)) return { connected: false, busy: [] };
   const account = await env.DB.prepare(`SELECT refresh_token, calendar_check FROM google_accounts
     WHERE user_id = ?1 AND refresh_token IS NOT NULL`).bind(userId).first();
   if (!account) return { connected: false, busy: [] };
   if (!account.calendar_check) return { connected: true, busy: null };
   return { connected: true, busy: await busyIntervals(env, account.refresh_token, start, end, { cacheMs: 0 }) };
+}
+
+async function clearReminderState(env, bookingId, reason) {
+  await env.DB.prepare(`UPDATE mail_outbox SET status = 'failed', last_error = ?1,
+      claimed_at = NULL, next_attempt_at = NULL
+    WHERE id IN (SELECT outbox_id FROM reminder_deliveries WHERE booking_id = ?2)
+      AND status IN ('pending', 'sending')`).bind(reason, bookingId).run();
+  await env.DB.prepare("DELETE FROM reminder_deliveries WHERE booking_id = ?1").bind(bookingId).run();
+  await env.DB.prepare("DELETE FROM reminders_sent WHERE booking_id = ?1").bind(bookingId).run();
 }
 
 export async function onRequestGet({ params, env }) {
@@ -88,6 +99,7 @@ export async function onRequestPost({ params, request, env }) {
       WHERE id = ?1 AND status <> 'cancelled' AND COALESCE(ics_sequence,0) = ?2
       RETURNING ics_sequence`).bind(b.id, Number(b.ics_sequence || 0)).first();
     if (cancelled) {
+      await clearReminderState(env, b.id, "booking cancelled");
       const start = Number(b.start_ts || startTs(b.date, b.start_min, tz));
       const whenGuest = whenIn(start, guestTz);
       const whenHost = whenIn(start, tz);
@@ -98,15 +110,17 @@ export async function onRequestPost({ params, request, env }) {
         sequence: Number(cancelled.ics_sequence), method: "CANCEL", cancelled: true,
       });
       const mailResults = await Promise.all([
-        b.guest_email ? sendMail(env, {
+        b.guest_email ? queueAndSendMail(env, {
           to: b.guest_email, replyTo: b.host_email || undefined,
+          idempotencyKey: `booking:${b.id}:v${Number(cancelled.ics_sequence)}:cancel-guest`,
           subject: `Cancelled: ${title} with ${hostName} - ${whenGuest}`,
           text: `Hi ${b.guest_name || "there"},\n\nYour booking with ${hostName} for ${whenGuest} has been cancelled.\n`
             + `The invitation has been withdrawn from your calendar.\n\nWant another time? Book here: ${siteUrl(env)}/u/${b.slug}\n`,
           icsName: "cancel.ics", ics,
         }) : { ok: true },
-        b.host_email ? sendMail(env, {
+        b.host_email ? queueAndSendMail(env, {
           to: b.host_email, from: env.HOST_FROM_EMAIL || env.FROM_EMAIL, replyTo: b.guest_email || undefined,
+          idempotencyKey: `booking:${b.id}:v${Number(cancelled.ics_sequence)}:cancel-host`,
           subject: `Cancelled: ${b.guest_name || "A guest"} - ${title} on ${b.date}`,
           text: `${b.guest_name || "The guest"} <${b.guest_email || ""}> cancelled ${title} on ${whenHost}.\nThat time is free again on your booking page.\n`,
         }) : { ok: true },
@@ -164,7 +178,7 @@ export async function onRequestPost({ params, request, env }) {
           AND id <> ?1 AND start_ts < ?6 AND ?4 < start_ts + duration * 60000)
       RETURNING ics_sequence`).bind(b.id, date, startMin, start, b.user_id, end, Number(b.ics_sequence || 0)).first();
     if (!moved) return json({ error: "That time is no longer available. Refresh and try another." }, 409);
-    await env.DB.prepare("DELETE FROM reminders_sent WHERE booking_id = ?1").bind(b.id).run();
+    await clearReminderState(env, b.id, "booking rescheduled");
 
     const whenGuest = whenIn(start, guestTz);
     const whenHost = whenIn(start, tz);
@@ -175,16 +189,18 @@ export async function onRequestPost({ params, request, env }) {
       alarmMinutes: reminders, sequence: Number(moved.ics_sequence),
     });
     const mailResults = await Promise.all([
-      b.guest_email ? sendMail(env, {
+      b.guest_email ? queueAndSendMail(env, {
         to: b.guest_email, replyTo: b.host_email || undefined,
+        idempotencyKey: `booking:${b.id}:v${Number(moved.ics_sequence)}:reschedule-guest`,
         subject: `Moved: ${title} with ${hostName} - ${whenGuest}`,
         text: `Hi ${b.guest_name || "there"},\n\nYour booking with ${hostName} has moved to ${whenGuest}, your time.\n`
           + (guestTz === tz ? "" : `That is ${whenHost} for ${hostName}.\n`)
           + `${b.meeting_location ? "Join link: " + b.meeting_location + "\n" : ""}\nA fresh calendar invite is attached and replaces the old one.\n\nManage or cancel: ${link}\n`,
         icsName: "invite.ics", ics,
       }) : { ok: true },
-      b.host_email ? sendMail(env, {
+      b.host_email ? queueAndSendMail(env, {
         to: b.host_email, from: env.HOST_FROM_EMAIL || env.FROM_EMAIL, replyTo: b.guest_email || undefined,
+        idempotencyKey: `booking:${b.id}:v${Number(moved.ics_sequence)}:reschedule-host`,
         subject: `Moved: ${b.guest_name || "A guest"} - ${title} on ${date}`,
         text: `${b.guest_name || "The guest"} moved ${title} to ${whenHost}.\n${b.meeting_location ? "Join link: " + b.meeting_location + "\n" : ""}`,
         icsName: "invite.ics", ics,

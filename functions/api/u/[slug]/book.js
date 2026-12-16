@@ -1,5 +1,6 @@
-import { json, hhmm, startTs, dateOk, sendMail, buildIcs, whenIn, tzOk, rateLimit, clientIp, keyedHash, verifyTurnstile } from "../../../_lib.js";
-import { busyIntervals, insertEvent } from "../../../_google.js";
+import { json, hhmm, startTs, dateOk, buildIcs, whenIn, tzOk, rateLimit, clientIp, keyedHash, verifyTurnstile } from "../../../_lib.js";
+import { busyIntervals, insertEvent, googleConfigured } from "../../../_google.js";
+import { queueAndSendMail } from "../../../_mail.js";
 
 const IP_LIMIT = 12;
 const IP_WINDOW_MS = 10 * 60 * 1000;
@@ -27,6 +28,7 @@ async function settings(env, userId) {
 }
 
 async function googleAvailability(env, userId, start, end) {
+  if (!googleConfigured(env)) return { connected: false, busy: [] };
   const account = await env.DB.prepare(`SELECT refresh_token, calendar_check FROM google_accounts
     WHERE user_id = ?1 AND refresh_token IS NOT NULL`).bind(userId).first();
   if (!account) return { connected: false, busy: [] };
@@ -131,11 +133,13 @@ export async function onRequestPost({ params, request, env }) {
   });
   const icsName = "invite.ics";
   const res = await Promise.all([
-    sendMail(env, { to: email, replyTo: u.email || undefined,
+    queueAndSendMail(env, { to: email, replyTo: u.email || undefined,
+      idempotencyKey: `booking:${id}:0:guest`,
       subject: `Confirmed: ${u.meeting_title || "Meeting"} with ${hostName} — ${whenGuest}`,
       text: `Hi ${name},\n\nYour booking with ${hostName} is confirmed for ${whenGuest}, your time.\n${guestLine}${u.meeting_location ? "Join link: " + u.meeting_location + "\n" : ""}\nA calendar invite is attached. Accept it to add the meeting to your calendar.\n\nNeed to change it? Reschedule or cancel: ${siteUrl(env)}/b/${id}\n\nSee you then.`,
       icsName, ics }),
-    sendMail(env, { to: u.email, from: env.HOST_FROM_EMAIL || env.FROM_EMAIL, replyTo: email,
+    queueAndSendMail(env, { to: u.email, from: env.HOST_FROM_EMAIL || env.FROM_EMAIL, replyTo: email,
+      idempotencyKey: `booking:${id}:0:host`,
       subject: `New booking: ${name} — ${when}`,
       text: `New booking.\n\n${name} <${email}> booked ${u.meeting_title || "a meeting"} for ${when}${guestTz === tz ? "" : ` (${whenGuest} for the guest)`}.\n${notes ? "Notes: " + notes + "\n" : ""}${u.meeting_location ? "Join link: " + u.meeting_location + "\n" : ""}`,
       icsName, ics }),
@@ -143,7 +147,9 @@ export async function onRequestPost({ params, request, env }) {
 
   let googleEventId = null;
   try {
-    const ga = await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_write IS NOT NULL").bind(u.id).first();
+    const ga = googleConfigured(env)
+      ? await env.DB.prepare("SELECT refresh_token FROM google_accounts WHERE user_id = ?1 AND calendar_write IS NOT NULL").bind(u.id).first()
+      : null;
     if (ga && ga.refresh_token) {
       googleEventId = await insertEvent(env, ga.refresh_token, {
         summary: `${u.meeting_title || "Meeting"} with ${name}`,

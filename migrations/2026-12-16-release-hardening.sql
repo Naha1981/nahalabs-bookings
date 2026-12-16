@@ -1,6 +1,6 @@
--- One-time migration for booking limits, calendar revision tracking, and
--- per-recipient reminder idempotency. Apply after 2026-12-14-slot-interval.sql.
-ALTER TABLE bookings ADD COLUMN ics_sequence INTEGER NOT NULL DEFAULT 0;
+-- One-time release-hardening migration. Apply after the 14 Dec slot-interval
+-- migration AND migrations/2026-12-15-client-release.sql. That earlier migration
+-- adds bookings.ics_sequence and creates reminder_deliveries.
 ALTER TABLE host_settings ADD COLUMN min_notice_min INTEGER NOT NULL DEFAULT 60;
 ALTER TABLE host_settings ADD COLUMN max_days_ahead INTEGER NOT NULL DEFAULT 90;
 
@@ -14,6 +14,8 @@ ALTER TABLE reminders_sent ADD COLUMN guest_claimed_at INTEGER;
 ALTER TABLE reminders_sent ADD COLUMN host_claimed_at INTEGER;
 ALTER TABLE mail_outbox ADD COLUMN claimed_at INTEGER;
 ALTER TABLE mail_outbox ADD COLUMN next_attempt_at INTEGER;
+-- Preserve the age of jobs claimed by the previous outbox implementation.
+UPDATE mail_outbox SET claimed_at = ts WHERE status = 'sending' AND claimed_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_mail_outbox_due ON mail_outbox(status, next_attempt_at, ts);
 CREATE INDEX IF NOT EXISTS idx_mail_outbox_claimed ON mail_outbox(status, claimed_at);

@@ -1,5 +1,15 @@
-import { json, verifyClerk, currentUser, sendMail, whenIn, buildIcs } from "../../../_lib.js";
+import { json, verifyClerk, currentUser, whenIn, buildIcs } from "../../../_lib.js";
 import { deleteEvent, writerToken } from "../../../_google.js";
+import { queueAndSendMail } from "../../../_mail.js";
+
+async function clearReminderState(env, bookingId) {
+  await env.DB.prepare(`UPDATE mail_outbox SET status = 'failed', last_error = 'booking cancelled',
+      claimed_at = NULL, next_attempt_at = NULL
+    WHERE id IN (SELECT outbox_id FROM reminder_deliveries WHERE booking_id = ?1)
+      AND status IN ('pending', 'sending')`).bind(bookingId).run();
+  await env.DB.prepare("DELETE FROM reminder_deliveries WHERE booking_id = ?1").bind(bookingId).run();
+  await env.DB.prepare("DELETE FROM reminders_sent WHERE booking_id = ?1").bind(bookingId).run();
+}
 
 // POST /api/bookings/<id>/cancel - the host cancels a booking from the dashboard.
 export async function onRequestPost({ params, request, env }) {
@@ -20,6 +30,7 @@ export async function onRequestPost({ params, request, env }) {
     RETURNING ics_sequence`).bind(b.id, user.id, Number(b.ics_sequence || 0)).first();
   let guestMail = { ok: true, notSent: true };
   if (cancelled) {
+    await clearReminderState(env, b.id);
     if (b.guest_email) {
       const tz = b.timezone || "Africa/Johannesburg";
       const start = Number(b.start_ts || Date.now());
@@ -31,8 +42,9 @@ export async function onRequestPost({ params, request, env }) {
         location: b.meeting_location || "", organizer: b.host_email || env.FROM_EMAIL, attendee: b.guest_email,
         sequence: Number(cancelled.ics_sequence), method: "CANCEL", cancelled: true,
       });
-      guestMail = await sendMail(env, {
+      guestMail = await queueAndSendMail(env, {
         to: b.guest_email, replyTo: b.host_email || undefined,
+        idempotencyKey: `booking:${b.id}:v${Number(cancelled.ics_sequence)}:host-cancel-guest`,
         subject: `Cancelled: ${b.meeting_title || "Meeting"} with ${hostName}`,
         text: `Hi ${b.guest_name || "there"},\n\nYour booking for ${when} has been cancelled by ${hostName}.\n`
           + `The invitation has been withdrawn from your calendar.\n\nYou can pick a new time here: ${site}/u/${user.slug}\n`,

@@ -132,6 +132,11 @@ def main():
         raise SystemExit("APP_SIGNING_KEY and REMINDER_CRON_KEY must be different secrets.")
     if settings.get("REMINDER_KEY") and (len(settings["REMINDER_KEY"]) < 32 or not non_placeholder(settings["REMINDER_KEY"])):
         raise SystemExit("Legacy REMINDER_KEY must be non-placeholder and at least 32 characters when supplied.")
+    if settings.get("GOOGLE_OAUTH_STATE_KEY") and (
+            len(settings["GOOGLE_OAUTH_STATE_KEY"]) < 32
+            or not non_placeholder(settings["GOOGLE_OAUTH_STATE_KEY"])
+            or settings["GOOGLE_OAUTH_STATE_KEY"] == settings["APP_SIGNING_KEY"]):
+        raise SystemExit("GOOGLE_OAUTH_STATE_KEY must be a separate, non-placeholder secret of at least 32 characters.")
     if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", settings["CLOUDFLARE_ACCOUNT_ID"]):
         raise SystemExit("CLOUDFLARE_ACCOUNT_ID does not look like a Cloudflare account ID.")
     if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", settings["CLOUDFLARE_D1_DATABASE_ID"]):
@@ -157,6 +162,8 @@ def main():
     cloudflare_env["CLOUDFLARE_API_TOKEN"] = settings["CLOUDFLARE_API_TOKEN"]
     cloudflare_env["CLOUDFLARE_ACCOUNT_ID"] = settings["CLOUDFLARE_ACCOUNT_ID"]
     secret_names = ["APP_SIGNING_KEY", "REMINDER_CRON_KEY", "RESEND_API_KEY", "CLERK_SECRET_KEY", "TURNSTILE_SECRET_KEY"]
+    if settings.get("GOOGLE_OAUTH_STATE_KEY"):
+        secret_names.append("GOOGLE_OAUTH_STATE_KEY")
     if settings.get("REMINDER_KEY"):
         secret_names.append("REMINDER_KEY")
     if google_on == "1":

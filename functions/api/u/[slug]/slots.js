@@ -1,5 +1,5 @@
 import { json, hhmm, startTs, dateOk, tzOk, rateLimit, clientIp, keyedHash } from "../../../_lib.js";
-import { busyIntervals } from "../../../_google.js";
+import { busyIntervals, googleConfigured } from "../../../_google.js";
 
 const DEFAULT_STEP = 15;
 const WINDOW_MS = 10 * 60 * 1000;
@@ -85,6 +85,7 @@ async function hostSettings(env, userId) {
 }
 
 async function calendarAvailability(env, userId, start, end) {
+  if (!googleConfigured(env)) return { connected: false, busy: [] };
   const account = await env.DB.prepare(`SELECT refresh_token, calendar_check FROM google_accounts
     WHERE user_id = ?1 AND refresh_token IS NOT NULL`).bind(userId).first();
   if (!account) return { connected: false, busy: [] };
