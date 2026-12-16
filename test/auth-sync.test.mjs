@@ -7,8 +7,8 @@ const net = mockNetwork();
 const keys = await clerkKeys();
 net.jwk = keys.jwk;
 
-const clerkProfile = (email, name = "Verified Host") => ({
-  id: "user_from_clerk",
+const clerkProfile = (id, email, name = "Verified Host") => ({
+  id,
   first_name: name.split(" ")[0],
   last_name: name.split(" ").slice(1).join(" "),
   primary_email_address_id: "email_primary",
@@ -30,7 +30,7 @@ async function syncRequest(env, token, body, status = 200) {
 
 test("Clerk sync uses the verified Clerk email, not a browser-supplied email", async () => {
   const env = makeEnv();
-  net.clerkUser = clerkProfile("verified@example.com", "Thabiso Naha");
+  net.clerkUser = clerkProfile("clerk_user_1", "verified@example.com", "Thabiso Naha");
   const token = await keys.token("clerk_user_1");
   const result = await syncRequest(env, token, {
     email: "attacker@example.com",
@@ -47,20 +47,20 @@ test("Clerk sync uses the verified Clerk email, not a browser-supplied email", a
 test("sign-in from another time zone does not overwrite a host's saved time zone", async () => {
   const env = makeEnv();
   await seedHost(env, { id: "u1", clerk: "old_clerk_id", email: "owner@example.com", tz: "Africa/Johannesburg" });
-  net.clerkUser = clerkProfile("owner@example.com", "Existing Host");
-  const token = await keys.token("new_clerk_id");
+  net.clerkUser = clerkProfile("old_clerk_id", "owner@example.com", "Existing Host");
+  const token = await keys.token("old_clerk_id");
   const result = await syncRequest(env, token, { email: "spoof@example.com", timezone: "America/New_York" });
   assert.equal(result.ok, true);
   const user = await env.DB.prepare("SELECT email, timezone, clerk_user_id FROM users WHERE id = 'u1'").first();
   assert.equal(user.email, "owner@example.com");
   assert.equal(user.timezone, "Africa/Johannesburg");
-  assert.equal(user.clerk_user_id, "new_clerk_id");
+  assert.equal(user.clerk_user_id, "old_clerk_id");
 });
 
 test("Clerk sync refuses an account without a verified email", async () => {
   const env = makeEnv();
   net.clerkUser = {
-    id: "no_verified_email",
+    id: "clerk_user_3",
     email_addresses: [{ id: "email_primary", email_address: "unverified@example.com", verification: { status: "unverified" } }],
     primary_email_address_id: "email_primary",
   };

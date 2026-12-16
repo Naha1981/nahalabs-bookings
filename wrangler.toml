@@ -1,16 +1,7 @@
 name = "nahalabs-bookings"
 pages_build_output_dir = "site"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-12-16"
 
-[[d1_databases]]
-binding = "DB"
-database_name = "nahalabs-bookings"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
-
-[vars]
-SITE_URL = "https://bookings.nahalabs.co.za"
-FROM_EMAIL = "NahaLabs Bookings <ai-solutions@nahalabs.co.za>"
-HOST_FROM_EMAIL = "NahaLabs Bookings <bookings@nahalabs.co.za>"
-CLERK_ISSUER = "https://clerk.nahalabs.co.za"
-GOOGLE_CONNECT_ON = "0"
-TEST_MODE = "0"
+# The release script generates an ephemeral deploy config containing the D1
+# binding and public runtime variables from .env.local. Never put credentials or
+# secret values in this file. Use `npm run deploy`, not a raw wrangler deploy.

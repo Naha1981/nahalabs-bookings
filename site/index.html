@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NahaLabs Bookings — scheduling for people whose work runs on meetings</title>
-<meta name="description" content="A booking page that looks like your business. Guests pick a time, get a calendar invite, and a reminder at the times you choose.">
-<link rel="stylesheet" href="/app.css?v=20261214d">
+<title>NahaLabs Bookings — simple one-to-one booking pages</title>
+<meta name="description" content="A straightforward one-to-one booking page. Set your availability, share a link, and let guests request a time in their own time zone.">
+<link rel="stylesheet" href="/app.css?v=20261216a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230A1F1A'/%3E%3Ctext x='16' y='22' font-family='Inter,Arial' font-size='15' font-weight='800' fill='%23C8AE82' text-anchor='middle'%3EN%3C/text%3E%3C/svg%3E">
 <script>try{var t=localStorage.getItem("nb_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 </head>
@@ -17,6 +17,8 @@
       <a href="/#product" data-anchor>Product</a>
       <a href="/#reminders" data-anchor>Reminders</a>
       <a href="/#how" data-anchor>How it works</a>
+      <a class="mobile-auth" href="/login" data-go>Sign in</a>
+      <a class="mobile-auth" href="/signup" data-go>Create account</a>
     </nav>
     <div class="nav-actions" id="navx"></div>
     <button class="icon-btn burger" id="burger" aria-label="Menu">☰</button>
@@ -25,7 +27,8 @@
 <main id="app"></main>
 <footer class="footer" id="foot"></footer>
 <div class="toast" id="toast"></div>
-<script src="/app-20261215d.js"></script>
+<script src="/app-20261215c.js?v=20261216a"></script>
+<script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>
 <script defer crossorigin="anonymous" src="https://clerk.nahalabs.co.za/npm/@clerk/clerk-js@6.50.1/dist/clerk.browser.js" data-clerk-publishable-key="pk_live_Y2xlcmsubmFoYWxhYnMuY28uemEk"></script>
 </body>
 </html>

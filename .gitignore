@@ -1,4 +1,13 @@
 .env.local
 .env
+.env.*
+!.env.example
 node_modules/
 .DS_Store
+__pycache__/
+.wrangler-deploy-*.toml
+.wrangler-restore-*.toml
+.wrangler-functions-build/
+.wrangler-worker-build/
+reminder-worker/.wrangler-worker-build/
+reminder-worker/.wrangler/

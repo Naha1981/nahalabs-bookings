@@ -2,9 +2,10 @@
   "name": "nahalabs-bookings",
   "private": true,
   "version": "1.0.0",
-  "description": "NahaLabs Bookings - scheduling app",
+  "description": "NahaLabs Bookings - simple one-to-one booking pages",
   "scripts": {
-    "deploy": "wrangler pages deploy site",
+    "deploy": "./deploy.sh",
+    "check": "find functions test -type f \\( -name '*.js' -o -name '*.mjs' \\) -print0 | xargs -0 -n1 node --check && node --check site/app-20261215c.js",
     "test": "node --test test/*.test.mjs",
     "test:watch": "node --test --watch test/"
   },

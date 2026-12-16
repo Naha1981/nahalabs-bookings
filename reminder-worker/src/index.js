@@ -36,6 +36,7 @@ export class Sweeper extends DurableObject {
   }
 
   async last() {
+    await this.ensure();
     return (await this.ctx.storage.get("last")) || null;
   }
 
@@ -53,8 +54,19 @@ export class Sweeper extends DurableObject {
   }
 }
 
+function authorized(request, env) {
+  const match = (request.headers.get("authorization") || "").match(/^Bearer ([^\s]+)$/i);
+  const supplied = match ? match[1] : "";
+  const expected = String(env.CRON_SECRET || "");
+  if (!supplied || !expected || supplied.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < supplied.length; i++) diff |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+
 export default {
   async fetch(request, env) {
+    if (!authorized(request, env)) return new Response("Not found", { status: 404 });
     const url = new URL(request.url);
     const stub = env.SWEEPER.get(env.SWEEPER.idFromName("sweeps"));
     if (url.pathname === "/run") {

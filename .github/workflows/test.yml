@@ -23,8 +23,11 @@ jobs:
       # same way a deploy does, so a tree that cannot deploy cannot go green.
       - name: Build the Pages functions bundle
         run: npx --yes wrangler@3 pages functions build --outdir .wrangler-functions-build
+      - name: Build the reminder Worker
+        run: npx --yes wrangler@3 deploy --dry-run --outdir .wrangler-worker-build --config reminder-worker/wrangler.toml
       - name: Check Worker and deployment script syntax
         run: |
           node --check reminder-worker/src/index.js
-          node --check site/app-20261215d.js
+          node --check site/app-20261215c.js
+          python3 -m py_compile scripts/deploy.py
           bash -n deploy.sh
