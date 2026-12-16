@@ -4,12 +4,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { makeEnv, mockNetwork, seedHost, futureDate, post } from "./support.mjs";
 import { onRequestGet as sweep } from "../functions/api/cron/reminders.js";
+import { onRequestGet as outboxSweep } from "../functions/api/cron/outbox.js";
 import { onRequestPost as bookPost } from "../functions/api/u/[slug]/book.js";
 import { onRequestPost as managePost } from "../functions/api/b/[token].js";
 
 const net = mockNetwork();
 
-const KEY = "test-reminder-key-0123456789abcdef";
+const KEY = "test-cron-key-0123456789abcdef";
 
 async function runSweep(env, key = KEY) {
   const res = await sweep({ request: new Request(`https://bookings.test/api/cron/reminders?key=${encodeURIComponent(key)}`), env });
@@ -68,15 +69,21 @@ test("a failed send is retried on the next sweep instead of being marked sent", 
 
   net.failMail = 1; // the first attempt fails upstream
   const first = await runSweep(env);
-  assert.equal(first.body.failed, 1);
+  assert.equal(first.body.queued, 1);
+  assert.equal(first.body.failed, 0);
   assert.equal(first.body.sent, 0);
   const marked = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = 'b1'").first();
-  assert.equal(Number(marked.n), 0, "nothing is recorded as sent");
+  assert.equal(Number(marked.n), 0, "nothing is recorded as fully sent while one recipient is pending");
 
-  const second = await runSweep(env);
-  assert.equal(second.body.sent, 1, "the retry goes through");
+  const outbox = await outboxSweep({
+    request: new Request(`https://bookings.test/api/cron/outbox?key=${encodeURIComponent(KEY)}`),
+    env,
+  });
+  assert.equal(outbox.status, 200);
+  assert.equal((await outbox.json()).sent, 1, "the queued guest email retries through the outbox");
+
   const after = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = 'b1'").first();
-  assert.equal(Number(after.n), 1);
+  assert.equal(Number(after.n), 1, "the reminder is complete once both recipients have received it");
 });
 
 test("a booking that is cancelled gets no reminder", async () => {

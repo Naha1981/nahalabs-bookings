@@ -1,0 +1,13 @@
+name = "nahalabs-bookings-cron"
+main = "src/index.js"
+compatibility_date = "2026-12-15"
+
+[durable_objects]
+bindings = [{ name = "SWEEPER", class_name = "Sweeper" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Sweeper"]
+
+[vars]
+PAGES_API_BASE = "https://bookings.nahalabs.co.za"

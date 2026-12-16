@@ -1,4 +1,5 @@
-import { json, verifyClerk, currentUser, sendMail, whenIn, buildIcs } from "../../../_lib.js";
+import { json, verifyClerk, currentUser, whenIn, buildIcs } from "../../../_lib.js";
+import { queueAndSendMail } from "../../../_mail.js";
 import { deleteEvent, writerToken } from "../../../_google.js";
 
 // POST /api/bookings/<id>/cancel - the host cancels a booking from the dashboard.
@@ -13,7 +14,11 @@ export async function onRequestPost({ params, request, env }) {
   if (!b) return json({ error: "Not found" }, 404);
 
   if (b.status !== "cancelled") {
-    await env.DB.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?1").bind(b.id).run();
+    const nextSequence = Number(b.ics_sequence || 0) + 1;
+    await env.DB.prepare("UPDATE bookings SET status = 'cancelled', ics_sequence = ?1 WHERE id = ?2").bind(nextSequence, b.id).run();
+    await env.DB.prepare("UPDATE mail_outbox SET status = 'failed', last_error = 'booking cancelled' WHERE id IN (SELECT outbox_id FROM reminder_deliveries WHERE booking_id = ?1) AND status IN ('pending','sending')").bind(b.id).run();
+    await env.DB.prepare("DELETE FROM reminder_deliveries WHERE booking_id = ?1").bind(b.id).run();
+    await env.DB.prepare("DELETE FROM reminders_sent WHERE booking_id = ?1").bind(b.id).run();
     const tz = b.timezone || "Africa/Johannesburg";
     const start = b.start_ts || Date.now();
     const when = whenIn(start, tz);
@@ -22,9 +27,9 @@ export async function onRequestPost({ params, request, env }) {
       uid: `${b.id}@bookings.nahalabs.co.za`, start, end: start + (b.duration || 30) * 60000,
       summary: `${b.meeting_title || "Meeting"} with ${hostName}`, description: b.notes || "",
       location: "", organizer: b.host_email || env.FROM_EMAIL, attendee: b.guest_email || "",
-      sequence: 1, method: "CANCEL", cancelled: true,
+      sequence: nextSequence, method: "CANCEL", cancelled: true,
     });
-    if (b.guest_email) await sendMail(env, {
+    if (b.guest_email) await queueAndSendMail(env, {
       to: b.guest_email,
       subject: `Cancelled: ${b.meeting_title || "Meeting"} with ${hostName}`,
       text: `Hi ${b.guest_name || "there"},\n\nYour booking for ${when} has been cancelled by ${hostName}.\n`

@@ -105,6 +105,38 @@ test("the same slot cannot be taken twice, even in the same instant", async () =
   assert.equal(Number(count.n), 1);
 });
 
+test("impossible calendar dates are rejected before a booking is written", async () => {
+  const env = makeEnv();
+  await seedHost(env);
+  const result = await book(env, guestPayload("2027-02-30"));
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /real calendar date/);
+  const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM bookings").first();
+  assert.equal(Number(count.n), 0);
+});
+
+test("Google Calendar event includes the guest as an attendee and sends updates", async () => {
+  const env = makeEnv();
+  await seedHost(env);
+  await connectGoogle(env);
+  const result = await book(env, guestPayload(futureDate()));
+  assert.equal(result.status, 200);
+  const create = net.google.find((g) => g.method === "POST" && g.url.includes("/events"));
+  assert.ok(create);
+  assert.equal(create.url.includes("sendUpdates=all"), true);
+  assert.deepEqual(create.body.attendees, [{ email: "lerato@test.co.za", displayName: "Lerato Dube" }]);
+});
+
+test("rescheduling cannot use a time that is not on the host slot grid", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  const created = await book(env, guestPayload(futureDate()));
+  assert.equal(created.status, 200);
+  const moved = await manage(env, created.body.id, { action: "reschedule", date: futureDate(), start_min: 9 * 60 + 15 });
+  assert.equal(moved.status, 400);
+  assert.match(moved.body.error, /outside the host's hours/);
+});
+
 test("a time outside the host's hours is refused", async () => {
   const env = makeEnv();
   await seedHost(env, { slotMin: 30 });

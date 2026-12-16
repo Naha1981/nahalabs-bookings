@@ -18,3 +18,8 @@ jobs:
           node-version: "22"
       - name: Run the test suite
         run: npm test
+      - name: Check Worker and deployment script syntax
+        run: |
+          node --check reminder-worker/src/index.js
+          node --check site/app-20261215d.js
+          bash -n deploy.sh

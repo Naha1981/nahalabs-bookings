@@ -21,7 +21,9 @@ export async function verifyClerk(request, env) {
   } catch (e) {
     return null;
   }
-  if (claims.exp && claims.exp * 1000 < Date.now()) return null;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (header.alg !== "RS256" || !Number.isFinite(claims.exp) || claims.exp <= nowSeconds) return null;
+  if (claims.nbf && claims.nbf > nowSeconds) return null;
   if (!claims.iss || !claims.sub) return null;
   // The issuer must be our own Clerk instance. Without this check a token could
   // name any issuer it likes and supply its own signing keys.
@@ -125,6 +127,32 @@ export function tzOk(tz) {
   }
 }
 
+ 
+// Shared booking-window rules: advertised slots and write endpoints must agree.
+export const MIN_BOOKING_NOTICE_MINUTES = 15;
+export const MAX_BOOKING_ADVANCE_DAYS = 180;
+
+export function validDateString(value) {
+  const s = String(value || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + "T00:00:00.000Z");
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+export function withinBookingWindow(ts, now = Date.now()) {
+  return Number.isFinite(ts)
+    && ts >= now + MIN_BOOKING_NOTICE_MINUTES * 60000
+    && ts <= now + MAX_BOOKING_ADVANCE_DAYS * 86400000;
+}
+
+export function isSlotOnGrid(windows, startMin, duration, step) {
+  if (!Number.isInteger(startMin) || !Number.isInteger(duration) || !Number.isInteger(step) || step < 1) return false;
+  return (windows || []).some((w) =>
+    startMin >= Number(w.start_min)
+    && startMin + duration <= Number(w.end_min)
+    && (startMin - Number(w.start_min)) % step === 0
+  );
+}
+
 // "Tuesday 15 December 2026 at 09:00 (Africa/Johannesburg)" - day AND clock in
 // the reader's own zone.
 export function whenIn(ts, tz) {
@@ -136,47 +164,66 @@ export function whenIn(ts, tz) {
 }
 
 // ---- mail ----
-export async function sendMail(env, { to, subject, text, icsName, ics }) {
+export async function sendMail(env, { to, subject, text, from, icsName, ics }) {
   if (!env.RESEND_API_KEY || !to) return { ok: false, error: "mail not configured" };
-  const body = { from: env.FROM_EMAIL, to: [to], subject, text };
-  if (ics) body.attachments = [{ filename: icsName, content: btoa(unescape(encodeURIComponent(ics))) }];
-  const r = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return { ok: r.ok, error: r.ok ? null : (await r.text()).slice(0, 300) };
+  const body = { from: from || env.FROM_EMAIL, to: [to], subject, text };
+  if (ics) {
+    const method = ics.includes("METHOD:CANCEL") ? "CANCEL" : "REQUEST";
+    body.attachments = [{
+      filename: icsName || "invite.ics",
+      content: btoa(unescape(encodeURIComponent(ics))),
+      content_type: `text/calendar; charset=UTF-8; method=${method}`,
+    }];
+  }
+  try {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = await r.json().catch(() => ({}));
+    return { ok: r.ok, id: payload.id || null, error: r.ok ? null : JSON.stringify(payload).slice(0, 300) };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e).slice(0, 300) };
+  }
 }
 
 const icsFmt = (ts) => new Date(ts).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-const icsText = (s) => String(s == null ? "" : s).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+// Strip control characters and escape iCalendar text so user input cannot
+// inject an additional property or corrupt the event body.
+const icsText = (s) => String(s == null ? "" : s)
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+  .replace(/\\/g, "\\\\")
+  .replace(/\r\n|\r|\n/g, "\\n")
+  .replace(/,/g, "\\,")
+  .replace(/;/g, "\\;");
 
 export function buildIcs({ uid, start, end, summary, description, location, organizer, attendee, alarmMinutes, sequence = 0, method = "REQUEST", cancelled = false }) {
-  // Only a real number of minutes becomes an alarm. Math.min() of an empty list
-  // is Infinity, and "TRIGGER:-PTInfinityM" is a broken invite.
-  const alarm = Number(alarmMinutes);
-  const hasAlarm = Number.isFinite(alarm) && alarm > 0;
-  return [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NahaLabs Bookings//EN", "CALSCALE:GREGORIAN", `METHOD:${method}`,
-    "BEGIN:VEVENT", `UID:${uid}`, `DTSTAMP:${icsFmt(Date.now())}`, `SEQUENCE:${Number(sequence) || 0}`,
-    `DTSTART:${icsFmt(start)}`, `DTEND:${icsFmt(end)}`, `SUMMARY:${icsText(summary)}`,
-    `DESCRIPTION:${icsText(description)}`,
-    location ? `LOCATION:${icsText(location)}` : "", organizer ? `ORGANIZER:mailto:${organizer}` : "",
-    attendee ? `ATTENDEE;RSVP=TRUE:mailto:${attendee}` : "",
-    `STATUS:${cancelled ? "CANCELLED" : "CONFIRMED"}`,
-    hasAlarm ? "BEGIN:VALARM" : "",
-    hasAlarm ? "ACTION:DISPLAY" : "",
-    hasAlarm ? `DESCRIPTION:${icsText(summary || "Reminder")}` : "",
-    hasAlarm ? `TRIGGER:-PT${Math.round(alarm)}M` : "",
-    hasAlarm ? "END:VALARM" : "",
-    "END:VEVENT", "END:VCALENDAR",
-  ].filter(Boolean).join("\r\n");
+  const alarms = [...new Set((Array.isArray(alarmMinutes) ? alarmMinutes : [alarmMinutes])
+    .map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NahaLabs Bookings//EN", "CALSCALE:GREGORIAN", "METHOD:" + method,
+    "BEGIN:VEVENT", "UID:" + uid, "DTSTAMP:" + icsFmt(Date.now()), "SEQUENCE:" + (Number(sequence) || 0),
+    "DTSTART:" + icsFmt(start), "DTEND:" + icsFmt(end), "SUMMARY:" + icsText(summary),
+    "DESCRIPTION:" + icsText(description),
+    location ? "LOCATION:" + icsText(location) : "",
+    organizer ? "ORGANIZER:mailto:" + organizer : "",
+    attendee ? "ATTENDEE;RSVP=TRUE:mailto:" + attendee : "",
+    "STATUS:" + (cancelled ? "CANCELLED" : "CONFIRMED"),
+  ].filter(Boolean);
+  for (const alarm of alarms) lines.push(
+    "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + icsText(summary || "Reminder"),
+    "TRIGGER:-PT" + Math.round(alarm) + "M", "END:VALARM"
+  );
+  lines.push("END:VEVENT", "END:VCALENDAR");
+  return lines.join("\r\n");
 }
 
 export async function feedToken(id, env) {
   // No fallback. A key that falls back to a word written in public code is not a key.
-  if (!env.REMINDER_KEY) throw new Error("REMINDER_KEY is not configured");
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.REMINDER_KEY),
+  const secret = env.CALENDAR_FEED_KEY || env.REMINDER_KEY;
+  if (!secret) throw new Error("CALENDAR_FEED_KEY is not configured");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(String(id)));
   return [...new Uint8Array(sig)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
