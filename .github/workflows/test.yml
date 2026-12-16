@@ -18,6 +18,11 @@ jobs:
           node-version: "22"
       - name: Run the test suite
         run: npm test
+      # The tests never import the Pages Functions, so a syntax error in one of
+      # them used to pass CI and only fail at deploy time. Build the bundle the
+      # same way a deploy does, so a tree that cannot deploy cannot go green.
+      - name: Build the Pages functions bundle
+        run: npx --yes wrangler@3 pages functions build --outdir .wrangler-functions-build
       - name: Check Worker and deployment script syntax
         run: |
           node --check reminder-worker/src/index.js
