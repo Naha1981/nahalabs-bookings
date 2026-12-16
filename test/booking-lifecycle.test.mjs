@@ -6,10 +6,14 @@ import assert from "node:assert/strict";
 import { makeEnv, mockNetwork, clerkKeys, seedHost, futureDate, pastDate, post } from "./support.mjs";
 import { onRequestGet as slotsGet } from "../functions/api/u/[slug]/slots.js";
 import { onRequestPost as bookPost } from "../functions/api/u/[slug]/book.js";
-import { onRequestPost as managePost } from "../functions/api/b/[token].js";
+import { onRequestGet as manageGet, onRequestPost as managePost } from "../functions/api/b/[token].js";
 import { onRequestPost as hostCancel } from "../functions/api/bookings/[id]/cancel.js";
 import { onRequestPost as profilePost } from "../functions/api/profile.js";
 import { onRequestPost as availabilityPost, onRequestGet as availabilityGet } from "../functions/api/availability.js";
+import { onRequestPost as settingsPost, onRequestGet as settingsGet } from "../functions/api/host/settings.js";
+import { onRequestGet as publicHostGet } from "../functions/api/u/[slug].js";
+import { onRequestGet as bookingsGet } from "../functions/api/bookings.js";
+import { startTs } from "../functions/_lib.js";
 
 const net = mockNetwork();
 const keys = await clerkKeys();
@@ -19,10 +23,11 @@ const IP_A = { "cf-connecting-ip": "41.0.0.10" };
 const IP_B = { "cf-connecting-ip": "41.0.0.11" };
 const auth = async () => ({ authorization: `Bearer ${await keys.token("user_host")}` });
 
-async function slots(env, { date, duration = 30, slug = "thabo" }) {
+async function slots(env, { date, duration = 30, slug = "thabo", timezone = "" }) {
+  const tz = timezone ? `&timezone=${encodeURIComponent(timezone)}` : "";
   const res = await slotsGet({
     params: { slug },
-    request: new Request(`https://bookings.test/api/u/${slug}/slots?date=${date}&duration=${duration}`),
+    request: new Request(`https://bookings.test/api/u/${slug}/slots?date=${date}&duration=${duration}${tz}`),
     env,
   });
   return { status: res.status, body: await res.json() };
@@ -70,6 +75,23 @@ test("the slot interval is separate from the meeting length", async () => {
   assert.ok(!times.includes("11:30"), "11:30 + 45 minutes runs past the end of the morning block");
 });
 
+test("slots are filtered by the selected guest civil day, not the host date", async () => {
+  const env = makeEnv();
+  await seedHost(env, { tz: "Africa/Johannesburg", slotMin: 30 });
+  const date = futureDate(60);
+  const { status, body } = await slots(env, { date, timezone: "America/Los_Angeles" });
+  assert.equal(status, 200);
+  assert.equal(body.guest_timezone, "America/Los_Angeles");
+  const guestDates = body.slots.map((slot) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(slot.ts)));
+  assert.ok(guestDates.every((guestDate) => guestDate === date), "every returned instant falls on the requested date for the guest");
+  const nextHostDate = new Date(`${date}T12:00:00Z`);
+  nextHostDate.setUTCDate(nextHostDate.getUTCDate() + 1);
+  assert.ok(body.slots.some((slot) => slot.date === nextHostDate.toISOString().slice(0, 10)),
+    "a late host slot can belong to the selected guest date on the following host date");
+});
+
 test("a booking lands, both sides are told, and the invite carries the chosen alarm", async () => {
   const env = makeEnv();
   await seedHost(env, { slotMin: 30 });
@@ -103,6 +125,18 @@ test("the same slot cannot be taken twice, even in the same instant", async () =
   assert.deepEqual([a.status, b.status].sort(), [200, 409]);
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM bookings WHERE date = ?1").bind(date).first();
   assert.equal(Number(count.n), 1);
+});
+
+test("different meeting lengths cannot overlap by timestamp", async () => {
+  const env = makeEnv();
+  await seedHost(env, { durations: [30, 60], slotMin: 15 });
+  const date = futureDate(45);
+  const first = await book(env, guestPayload(date, { duration: 60, guest_email: "long@test.co.za" }), IP_A);
+  assert.equal(first.status, 200);
+  const overlap = await book(env, guestPayload(date, {
+    duration: 30, start_min: 9 * 60 + 45, guest_email: "overlap@test.co.za",
+  }), IP_B);
+  assert.equal(overlap.status, 409);
 });
 
 test("a time outside the host's hours is refused", async () => {
@@ -153,6 +187,88 @@ test("a bad guest email is refused", async () => {
   await seedHost(env);
   const r = await book(env, guestPayload(futureDate(), { guest_email: "not-an-email" }));
   assert.equal(r.status, 400);
+});
+
+test("minimum notice and maximum booking horizon are enforced by the write endpoint", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 15 });
+  await env.DB.prepare("UPDATE host_settings SET min_notice_min = ?1, max_days_ahead = ?2 WHERE user_id = 'u1'")
+    .bind(30 * 24 * 60, 40).run();
+
+  const tooSoon = await book(env, guestPayload(futureDate(10), { guest_email: "notice@test.co.za" }));
+  assert.equal(tooSoon.status, 400);
+  assert.match(tooSoon.body.error, /at least 43200 minutes/);
+  const tooFar = await book(env, guestPayload(futureDate(50), { guest_email: "horizon@test.co.za" }));
+  assert.equal(tooFar.status, 400);
+  assert.match(tooFar.body.error, /only be made 40 days ahead/);
+});
+
+test("host booking settings round-trip and are exposed on the public booking page", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 20 });
+  const settingsHeaders = await auth();
+  const before = await settingsGet({ request: new Request("https://bookings.test/api/host/settings", { headers: settingsHeaders }), env });
+  assert.equal(before.status, 200);
+  assert.equal((await before.json()).min_notice_min, 60);
+
+  const saved = await settingsPost({
+    request: post("/api/host/settings", {
+      meeting_title: "Planning chat", durations: [15, 45, 90], min_notice_min: 120, max_days_ahead: 180,
+    }, await auth()),
+    env,
+  });
+  assert.equal(saved.status, 200, JSON.stringify(await saved.clone().json()));
+  const settings = await settingsGet({ request: new Request("https://bookings.test/api/host/settings", { headers: settingsHeaders }), env });
+  const settingsBody = await settings.json();
+  assert.deepEqual(settingsBody.durations, [15, 45, 90]);
+  assert.equal(settingsBody.meeting_title, "Planning chat");
+  assert.equal(settingsBody.slot_min, 20, "saving booking defaults preserves the slot interval");
+  assert.equal(settingsBody.min_notice_min, 120);
+  assert.equal(settingsBody.max_days_ahead, 180);
+
+  const publicResponse = await publicHostGet({ params: { slug: "thabo" }, env });
+  const publicBody = await publicResponse.json();
+  assert.equal(publicBody.host.max_days_ahead, 180);
+  assert.equal(publicBody.host.min_notice_min, 120);
+  assert.deepEqual(publicBody.host.durations, [15, 45, 90]);
+});
+
+test("the guest management view exposes the saved rescheduling policy", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  const created = await book(env, guestPayload(futureDate(10), { guest_email: "reschedule-policy@test.co.za" }));
+  assert.equal(created.status, 200);
+  await env.DB.prepare(`UPDATE host_settings SET min_notice_min = 75, max_days_ahead = 45 WHERE user_id = 'u1'`).run();
+
+  const response = await manageGet({ params: { token: created.body.id }, env });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.host.slot_min, 30);
+  assert.equal(body.host.min_notice_min, 75);
+  assert.equal(body.host.max_days_ahead, 45);
+});
+
+test("the host dashboard list contains upcoming confirmed bookings, soonest first", async () => {
+  const env = makeEnv();
+  await seedHost(env);
+  const date = futureDate(25);
+  const earlier = startTs(date, 9 * 60, "Africa/Johannesburg");
+  const later = startTs(date, 10 * 60, "Africa/Johannesburg");
+  for (const [id, start, startMin, status] of [
+    ["later", later, 10 * 60, "confirmed"], ["past", Date.now() - 3600000, 8 * 60, "confirmed"],
+    ["cancelled", later + 3600000, 11 * 60, "cancelled"], ["earlier", earlier, 9 * 60, "confirmed"],
+  ]) {
+    await env.DB.prepare(`INSERT INTO bookings
+      (id, user_id, date, start_min, duration, start_ts, guest_name, guest_email, status, created_at, reminders)
+      VALUES (?1,'u1',?2,?3,30,?4,?5,'guest@test.co.za',?6,?7,'[]')`)
+      .bind(id, date, startMin, start, id, status, new Date().toISOString()).run();
+  }
+  const response = await bookingsGet({
+    request: new Request("https://bookings.test/api/bookings", { headers: await auth() }), env,
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body.bookings.map(booking => booking.id), ["earlier", "later"]);
 });
 
 test("the guest moves the booking: reminders re-arm and the host's calendar event moves", async () => {
@@ -209,6 +325,29 @@ test("moving onto a taken slot is refused", async () => {
   assert.equal(clash.status, 409);
 });
 
+test("calendar revisions increase on each successful reschedule and cancellation", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  const date = futureDate(55);
+  const created = await book(env, guestPayload(date, { guest_email: "revision@test.co.za" }));
+  assert.equal(created.status, 200);
+  const initial = await env.DB.prepare("SELECT ics_sequence FROM bookings WHERE id = ?1").bind(created.body.id).first();
+  assert.equal(Number(initial.ics_sequence), 0);
+
+  const moved = await manage(env, created.body.id, { action: "reschedule", date, start_min: 10 * 60 });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.ics_sequence, 1);
+  const cancelled = await manage(env, created.body.id, { action: "cancel" });
+  assert.equal(cancelled.status, 200);
+  const after = await env.DB.prepare("SELECT ics_sequence, status FROM bookings WHERE id = ?1").bind(created.body.id).first();
+  assert.equal(Number(after.ics_sequence), 2);
+  assert.equal(after.status, "cancelled");
+  const repeated = await manage(env, created.body.id, { action: "cancel" });
+  assert.equal(repeated.status, 200);
+  const unchanged = await env.DB.prepare("SELECT ics_sequence FROM bookings WHERE id = ?1").bind(created.body.id).first();
+  assert.equal(Number(unchanged.ics_sequence), 2);
+});
+
 test("the guest cancels: they get the confirmation, the host is told, the event is removed", async () => {
   const env = makeEnv();
   await seedHost(env, { slotMin: 30 });
@@ -232,7 +371,7 @@ test("the guest cancels: they get the confirmation, the host is told, the event 
 });
 
 test("the host cancels from the dashboard", async () => {
-  const env = makeEnv();
+  const env = makeEnv({ SITE_URL: "https://bookings.test/" });
   await seedHost(env, { slotMin: 30 });
   await connectGoogle(env);
   const created = await book(env, guestPayload(futureDate(), { guest_email: "hostcancel@test.co.za" }));
@@ -244,8 +383,11 @@ test("the host cancels from the dashboard", async () => {
     env,
   });
   assert.equal(res.status, 200);
+  assert.equal((await res.json()).mail.guest, "accepted");
   const toGuest = net.mailsTo("hostcancel@test.co.za").at(-1);
   assert.match(toGuest.subject, /^Cancelled: Intro call/);
+  assert.match(toGuest.text, /https:\/\/bookings\.test\/u\/thabo/);
+  assert.doesNotMatch(toGuest.text, /bookings\.test\/\/u/);
   assert.ok(net.google.some((g) => g.method === "DELETE" && g.url.includes("/events/evt_5")));
 });
 
@@ -262,6 +404,89 @@ test("the public booking endpoint is rate limited per address", async () => {
   assert.equal(statuses.at(-1), 429, `statuses: ${statuses.join(",")}`);
   const other = await book(env, guestPayload(date, { start_min: 10 * 60, guest_email: "elsewhere@test.co.za" }), { "cf-connecting-ip": "41.9.9.10" });
   assert.equal(other.status, 200, "a different address is not punished");
+});
+
+test("booking verification fails closed when the production Turnstile keys are missing", async () => {
+  const env = makeEnv({ TEST_MODE: "0", TURNSTILE_SITE_KEY: "", TURNSTILE_SECRET_KEY: "" });
+  await seedHost(env);
+  const result = await book(env, guestPayload(futureDate(45)));
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /verification/);
+});
+
+test("booking verification requires a successful booking action on the configured host", async () => {
+  const validEnv = makeEnv({ TEST_MODE: "0", SITE_URL: "https://bookings.test" });
+  await seedHost(validEnv);
+  const token = "turnstile-test-token";
+  const accepted = await book(validEnv, guestPayload(futureDate(65), { turnstile_token: token }));
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.equal(net.turnstile.at(-1).response, token);
+  assert.equal(net.turnstile.at(-1).secret, validEnv.TURNSTILE_SECRET_KEY);
+
+  const rejectedEnv = makeEnv({ TEST_MODE: "0", SITE_URL: "https://bookings.test" });
+  await seedHost(rejectedEnv);
+  const previous = net.turnstileResult;
+  net.turnstileResult = { success: true, action: "signup", hostname: "bookings.test" };
+  try {
+    const rejected = await book(rejectedEnv, guestPayload(futureDate(65), {
+      guest_email: "wrong-action@test.co.za", turnstile_token: token,
+    }));
+    assert.equal(rejected.status, 400);
+    assert.match(rejected.body.error, /verification/);
+  } finally {
+    net.turnstileResult = previous;
+  }
+});
+
+test("a connected Google calendar that cannot be checked blocks slot display and booking", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  await connectGoogle(env);
+  const date = futureDate(75);
+  net.freeBusyFailure = true;
+  try {
+    const available = await slots(env, { date });
+    assert.equal(available.status, 503);
+    const result = await book(env, guestPayload(date, { guest_email: "calendar-fail@test.co.za" }));
+    assert.equal(result.status, 503);
+    assert.match(result.body.error, /calendar could not be checked/);
+    const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM bookings").first();
+    assert.equal(Number(count.n), 0);
+  } finally {
+    net.freeBusyFailure = false;
+  }
+});
+
+test("booking rechecks Google availability after a slot was initially shown", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  await connectGoogle(env);
+  const date = futureDate(85);
+  const shown = await slots(env, { date });
+  const start = startTs(date, 9 * 60, "Africa/Johannesburg");
+  assert.ok(shown.body.slots.some((slot) => slot.ts === start));
+
+  net.busyIntervals = [{ start: new Date(start).toISOString(), end: new Date(start + 30 * 60000).toISOString() }];
+  try {
+    const result = await book(env, guestPayload(date, { guest_email: "calendar-race@test.co.za" }));
+    assert.equal(result.status, 409);
+    assert.match(result.body.error, /no longer available/);
+  } finally {
+    net.busyIntervals = [];
+  }
+});
+
+test("an incomplete Google connection does not silently bypass availability checks", async () => {
+  const env = makeEnv();
+  await seedHost(env, { slotMin: 30 });
+  await env.DB.prepare(`INSERT INTO google_accounts
+    (user_id, email, refresh_token, connected_at, calendar_write, calendar_check)
+    VALUES ('u1','host@test.co.za','incomplete-token',1,'primary',NULL)`).run();
+  const date = futureDate(88);
+  const available = await slots(env, { date });
+  assert.equal(available.status, 503);
+  const result = await book(env, guestPayload(date, { guest_email: "calendar-incomplete@test.co.za" }));
+  assert.equal(result.status, 503);
 });
 
 test("the host's time zone is validated before it is saved", async () => {

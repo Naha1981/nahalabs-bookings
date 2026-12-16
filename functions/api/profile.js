@@ -13,7 +13,7 @@ export async function onRequestPost({ request, env }) {
   try { b = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
 
   const display = String(b.display_name || "").trim().slice(0, 80);
-  const title = String(b.meeting_title || "").trim().slice(0, 80) || "Meeting";
+  const title = String(b.meeting_title || "").trim().slice(0, 100) || "Meeting";
   const location = String(b.meeting_location || "").trim().slice(0, 300);
   let slug = cleanSlug(b.slug || user.slug);
   if (!slug) return json({ error: "Pick a link name using letters and numbers." }, 400);

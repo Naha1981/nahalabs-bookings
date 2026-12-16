@@ -1,4 +1,6 @@
-# bookings.nahalabs.co.za - rebuild handover (12 Dec 2026, 07:18 SAST)
+# Historical handover: bookings.nahalabs.co.za (12 Dec 2026, 07:18 SAST)
+
+> Archived notes from the earlier rebuild. These route, secret, scheduler and deployment details may be stale. Use the current `README.md`, code and migrations for this branch; do not treat this file as the release checklist.
 
 ## What exists today
 - Live app: https://bookings.nahalabs.co.za (Cloudflare Pages project `nahalabs-bookings`,

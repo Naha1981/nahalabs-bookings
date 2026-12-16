@@ -3,26 +3,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { makeEnv, mockNetwork, seedHost, futureDate, post } from "./support.mjs";
-import { onRequestGet as sweep } from "../functions/api/cron/reminders.js";
+import { onRequestPost as sweep } from "../functions/api/cron/reminders.js";
 import { onRequestPost as bookPost } from "../functions/api/u/[slug]/book.js";
 import { onRequestPost as managePost } from "../functions/api/b/[token].js";
 
 const net = mockNetwork();
 
-const KEY = "test-reminder-key-0123456789abcdef";
+const KEY = "test-cron-key-0123456789abcdef";
 
 async function runSweep(env, key = KEY) {
+  const res = await sweep({ request: new Request("https://bookings.test/api/cron/reminders", {
+    method: "POST", headers: { "x-reminder-key": key },
+  }), env });
+  return { status: res.status, body: await res.json() };
+}
+
+async function runLegacySweep(env, key = KEY) {
   const res = await sweep({ request: new Request(`https://bookings.test/api/cron/reminders?key=${encodeURIComponent(key)}`), env });
   return { status: res.status, body: await res.json() };
 }
 
 // A booking whose 15-minute reminder fell due five minutes ago.
-async function seedDueBooking(env, { guestTz = "America/New_York", reminders = [15] } = {}) {
+async function seedDueBooking(env, { id = crypto.randomUUID(), guestTz = "America/New_York", reminders = [15] } = {}) {
   const start = Date.now() + 10 * 60 * 1000;
   await env.DB.prepare(`INSERT INTO bookings (id, user_id, date, start_min, duration, start_ts, guest_name, guest_email,
-      notes, status, created_at, reminders, guest_tz) VALUES ('b1','u1','2026-12-20',540,30,?1,'Lerato Dube','lerato@test.co.za','','confirmed',?2,?3,?4)`)
-    .bind(start, new Date().toISOString(), JSON.stringify(reminders), guestTz).run();
-  return start;
+      notes, status, created_at, reminders, guest_tz) VALUES (?1,'u1','2026-12-20',540,30,?2,'Lerato Dube','lerato@test.co.za','','confirmed',?3,?4,?5)`)
+    .bind(id, start, new Date().toISOString(), JSON.stringify(reminders), guestTz).run();
+  return { id, start };
 }
 
 test("the sweep refuses a request without the key", async () => {
@@ -31,10 +38,24 @@ test("the sweep refuses a request without the key", async () => {
   assert.equal((await runSweep(env, "")).status, 404);
 });
 
+test("the existing scheduler's legacy query key remains compatible while headers are preferred", async () => {
+  const env = makeEnv({ REMINDER_CRON_KEY: "", REMINDER_KEY: KEY });
+  const result = await runLegacySweep(env);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+
+  const headerWins = await sweep({
+    request: new Request(`https://bookings.test/api/cron/reminders?key=${KEY}`, {
+      headers: { "x-reminder-key": "wrong" },
+    }), env,
+  });
+  assert.equal(headerWins.status, 404, "a bad header cannot fall back to a valid but log-prone query secret");
+});
+
 test("a due reminder goes to the guest in the guest's zone and to the host in theirs", async () => {
   const env = makeEnv();
   await seedHost(env);
-  await seedDueBooking(env);
+  const due = await seedDueBooking(env);
 
   const r = await runSweep(env);
   assert.equal(r.status, 200);
@@ -46,7 +67,7 @@ test("a due reminder goes to the guest in the guest's zone and to the host in th
   const host = net.mailsTo("host@test.co.za").at(-1);
   assert.match(host.subject, /Africa\/Johannesburg/, "the host is given the host's clock");
 
-  const marked = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = 'b1'").first();
+  const marked = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = ?1").bind(due.id).first();
   assert.equal(Number(marked.n), 1);
 });
 
@@ -61,29 +82,41 @@ test("a reminder is never sent twice", async () => {
   assert.equal(net.mails.length, before, "no second email for the same offset");
 });
 
-test("a failed send is retried on the next sweep instead of being marked sent", async () => {
+test("a failed recipient is retried without resending the successful recipient", async () => {
   const env = makeEnv();
   await seedHost(env);
-  await seedDueBooking(env);
+  const due = await seedDueBooking(env);
 
   net.failMail = 1; // the first attempt fails upstream
   const first = await runSweep(env);
   assert.equal(first.body.failed, 1);
   assert.equal(first.body.sent, 0);
-  const marked = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = 'b1'").first();
-  assert.equal(Number(marked.n), 0, "nothing is recorded as sent");
+  const marked = await env.DB.prepare("SELECT guest_status, host_status FROM reminders_sent WHERE booking_id = ?1").bind(due.id).first();
+  assert.equal(marked.guest_status, "pending", "failed recipient stays retryable");
+  assert.equal(marked.host_status, "sent", "successful recipient is not re-queued");
+  const hostMailCount = net.mailsTo("host@test.co.za").length;
+  const guestMailCount = net.mailsTo("lerato@test.co.za").length;
+
+  const early = await runSweep(env);
+  assert.equal(early.body.sent, 0);
+  assert.equal(early.body.failed, 0, "a retry before next_attempt_at is deferred without another provider call");
+  assert.equal(net.mailsTo("lerato@test.co.za").length, guestMailCount);
+  await env.DB.prepare("UPDATE mail_outbox SET next_attempt_at = 0 WHERE id = ?1")
+    .bind(`reminder:${due.id}:0:15:guest`).run();
 
   const second = await runSweep(env);
-  assert.equal(second.body.sent, 1, "the retry goes through");
-  const after = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders_sent WHERE booking_id = 'b1'").first();
-  assert.equal(Number(after.n), 1);
+  assert.equal(second.body.sent, 1, "the retry goes through once eligible");
+  const after = await env.DB.prepare("SELECT guest_status, host_status FROM reminders_sent WHERE booking_id = ?1").bind(due.id).first();
+  assert.equal(after.guest_status, "sent");
+  assert.equal(after.host_status, "sent");
+  assert.equal(net.mailsTo("host@test.co.za").length, hostMailCount, "host is not sent twice after only the guest failed");
 });
 
 test("a booking that is cancelled gets no reminder", async () => {
   const env = makeEnv();
   await seedHost(env);
-  await seedDueBooking(env);
-  await env.DB.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = 'b1'").run();
+  const due = await seedDueBooking(env);
+  await env.DB.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ?1").bind(due.id).run();
   const before = net.mails.length;
   const r = await runSweep(env);
   assert.equal(r.body.sent, 0);

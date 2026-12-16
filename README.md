@@ -1,170 +1,124 @@
 # NahaLabs Bookings
 
-The scheduling app behind https://bookings.nahalabs.co.za.
+A small, early-release **one-to-one booking page**. A host sets weekly availability, a meeting title and one or more meeting lengths; a guest picks an available time in their own time zone and can later manage that booking from its private link.
 
-A host signs up with an email address and a six-digit code, gets a public
-booking link, sets their working hours, and guests book straight from that
-link. Both sides get a calendar invite by email, the guest gets reminders, and
-every booking appears in the host's private calendar feed.
+This is not a Calendly or Cal.com replacement. Team and group bookings, payments, date-specific availability exceptions, buffers, embeds, webhooks, Outlook sync and video-provider integrations are not included. Provider behavior and a production rollout have not been verified as part of this work.
 
-The `.ics` feed is the default calendar integration and always works. An
-**optional** Google Calendar connect exists behind `GOOGLE_CONNECT_ON=1`: when it
-is on, a host may connect their own calendar so busy times there stay out of
-their booking page and new bookings are written into it. It never gates
-anything. Leave the flag off and no button appears anywhere.
+## Current release status
 
-## How it is built
+- The code has local automated tests; run `npm run check && npm test` before release.
+- `migrations/2026-12-16-release-hardening.sql` is **not applied automatically** and must be checked/applied to an existing D1 database before deploying code that uses the new columns.
+- `./deploy.sh` has not been run from this worktree. No production deployment or live provider test is implied.
+- Clerk, Resend, Turnstile, Google Calendar, the reminder scheduler and calendar-client behavior need environment-specific verification.
+- Privacy and terms are not published yet. Do not submit sensitive information until those notices have been reviewed and published.
 
-| Piece | What it is |
+## Stack
+
+| Area | Implementation |
 | --- | --- |
-| Front end | Plain HTML/CSS/JS in `site/`. No build step. |
-| Server | Cloudflare Pages Functions in `functions/` (one file per route). |
-| Database | Cloudflare D1 (SQLite), database `nahalabs-bookings`, schema in `schema.sql`. |
-| Sign-in | Clerk, email address plus six-digit code. No passwords. |
-| Email | Resend, from `ai-solutions@nahalabs.co.za` and `notifications@nahalabs.co.za`. |
-| Hosting | Cloudflare Pages project `nahalabs-bookings`, deployed by direct upload. |
+| Front end | Plain HTML, CSS and JavaScript in `site/`; no build step. |
+| API | Cloudflare Pages Functions in `functions/`. |
+| Database | Cloudflare D1 / SQLite; fresh schema in `schema.sql`. |
+| Authentication | Clerk email-code sign-in; the API verifies Clerk sessions and account identity. |
+| Email | Resend; booking messages are attempted immediately and queued messages can be retried. A provider accepting a message is not proof of delivery. |
+| Abuse checks | Cloudflare Turnstile plus IP, host and recipient rate limits. Production booking creation fails closed if required Turnstile configuration or verification is unavailable. |
+| Calendar | `.ics` attachments, a private host calendar feed, and optional Google Calendar code behind `GOOGLE_CONNECT_ON=1`. The Google integration is disabled by default and is not live-tested here. |
 
-There is no git connection between GitHub and Cloudflare. Deploys are pushed
-with `wrangler` from a checkout of this repository (see `deploy.sh`).
+## Important behavior
 
-The D1 database id is not in this repository. Set `database_id` in
-`wrangler.toml` from your Cloudflare dashboard before deploying. No keys or
-secrets live here either: `wrangler.toml` carries placeholder values only, and
-the real ones are set on the Pages project.
+- Booking and reschedule writes validate availability again on the server. Conflicts are compared by epoch-millisecond intervals, not by display date or start minute alone.
+- Host time zones are stored with weekly wall-clock availability. Bookings store an authoritative `start_ts`; the guest's valid IANA time zone is preserved separately for guest-facing messages.
+- Hosts can set minimum notice and a maximum booking horizon. The API enforces both when showing and writing slots; the dashboard controls them.
+- Booking updates increment `ics_sequence`, so a new calendar invitation supersedes the previous revision and a cancellation can withdraw it.
+- Reminder delivery is recipient-level and idempotent with exponential retry delays. The reminder endpoint accepts GET or POST and prefers the `x-reminder-key` header. It temporarily retains the old `?key=` form and, when configured, the legacy `REMINDER_KEY` secret for the existing external scheduler. Move that scheduler to the header because query values may be logged. Existing calendar-feed URLs signed with `REMINDER_KEY` also remain valid only while that legacy secret is configured; replace them with the current link before removing the secret. A scheduled sweep also drains only email-outbox retries whose `next_attempt_at` is due.
+- Cancellation and booking screens distinguish provider-accepted, queued-for-retry and failed email attempts; none claim that the message reached an inbox.
+- Public manage links are bearer links based on an unguessable booking ID. Treat them like private links and do not publish them.
 
 ## Routes
 
-Pages (in `site/`): `index.html`, `login.html`, `app.html` (the host dashboard),
-`u.html` (the public booking page for a host), `_redirects` maps the clean URLs
-`/login`, `/app`, `/u/<slug>`.
-
-API (in `functions/`):
-
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/api/clerk/sync` | POST | Called after sign-in. Creates the `users` row on first sign-in, links the Clerk user id. This is the fix for the old sign-up loop. |
-| `/api/me` | GET | Current host: profile, hours, booking link, calendar feed link. |
-| `/api/profile` | POST | Save display name, meeting title, location/video link, time zone, link name, meeting length. |
-| `/api/availability` | GET/POST | Read and replace the weekly hours (up to one range per weekday). |
-| `/api/bookings` | GET | The host's bookings, newest first. |
-| `/api/u/[slug]` | GET | Public host page: name, title, length, hours, video link. |
-| `/api/u/[slug]/slots` | GET | Free slots for one date, in the host's time zone. |
-| `/api/u/[slug]/book` | POST | Create a booking, send the guest invite and the host notice. |
-| `/u/[slug]/calendar.ics` | GET | Private calendar feed, signed with `?t=<hmac>`. |
-| `/api/b/[token]` | GET/POST | Guest page to view or cancel one booking. |
-| `/api/cron/reminders` | GET | Sends due reminders. Call with `?key=<REMINDER_KEY>` from a cron trigger. |
+| `/api/public-config` | GET | Public Turnstile site key and enforcement setting; never returns its secret. |
+| `/api/clerk/sync` | POST | Verifies the signed-in Clerk subject and verified primary email, then links or creates a host row. |
+| `/api/me` | GET | Signed-in host profile, availability, calendar settings and feed link. |
+| `/api/profile` | POST | Saves host identity/display details, time zone, slug, location and slot interval. |
+| `/api/host/settings` | GET/POST | Reads or saves meeting title, offered lengths, minimum notice and booking horizon. |
+| `/api/availability` | GET/POST | Reads or replaces recurring weekly availability blocks. |
+| `/api/bookings` | GET | Lists upcoming confirmed bookings for the signed-in host. |
+| `/api/bookings/[id]/cancel` | POST | Host cancellation and guest notification attempt. |
+| `/api/u/[slug]` | GET | Public host details and booking-window configuration. |
+| `/api/u/[slug]/slots` | GET | Public available slots for a civil date in the selected guest time zone. |
+| `/api/u/[slug]/book` | POST | Creates a booking after validation, rate limiting and Turnstile verification. |
+| `/api/b/[id]` | GET/POST | Views, reschedules or cancels a booking through its private bearer link. |
+| `/api/b/[id]/calendar.ics` | GET | Downloads an individual confirmed booking as an `.ics` file. |
+| `/u/[slug]/calendar.ics` | GET | Private host feed, signed with `APP_SIGNING_KEY`. |
+| `/api/cron/reminders` | GET/POST | Protected reminder and outbox sweep (`x-reminder-key: $REMINDER_CRON_KEY`). |
+| `/api/google/start` | GET | Starts optional Google OAuth when enabled. |
+| `/api/google/callback` | GET | Validates OAuth state and stores the authorized account. |
+| `/api/google/disconnect` | POST | Removes the host's Google connection. |
 
-## Environment variables
+## Database changes
 
-Set on the Pages project. Names only; values live in the dashboard and in
-`.env.local`, never in this repository.
+`schema.sql` describes a **new** database. Do not apply it wholesale to an existing production database.
 
-| Name | What it is |
-| --- | --- |
-| `SITE_URL` | Public base URL, used in emails and links. `https://bookings.nahalabs.co.za`. |
-| `FROM_EMAIL` | Guest-facing sender, `NahaLabs Bookings <ai-solutions@nahalabs.co.za>`. |
-| `HOST_FROM_EMAIL` | Host-facing sender, `NahaLabs Bookings <bookings@nahalabs.co.za>`. |
-| `RESEND_API_KEY` | Resend key with Sending access on `nahalabs.co.za`. |
-| `REMINDER_KEY` | Secret used to sign calendar feed tokens (HMAC). Changing it invalidates every host's feed link. |
-| `TEST_MODE` | `0` in production. |
+For an existing database, inspect its migration history first. The release-hardening migration is intended to follow `migrations/2026-12-14-slot-interval.sql` and adds booking revisions, notice/horizon fields, recipient-level reminder state and mail retry columns/indexes. It is a one-time migration; back up the D1 database, confirm the target columns are absent, and check for duplicate non-null `clerk_user_id` values before applying it (the new unique index will reject duplicates). It is not idempotent for the `ALTER TABLE` statements.
 
-Plus the binding `DB` to the D1 database, declared in `wrangler.toml`.
+Duplicate-ID preflight:
 
-**Deploy trap, read this.** `wrangler pages deploy` rewrites the project's
-environment from `wrangler.toml [vars]`. Any variable that is not in that file
-is removed from the project on the next deploy, and the app then silently stops
-sending email. Use `./deploy.sh`, which deploys and then re-applies everything
-from `.env.local`.
-
-## Deploying
-
-```bash
-export CLOUDFLARE_API_TOKEN=...      # Pages Edit + D1 Edit on the NahaLabs account
-export CLOUDFLARE_ACCOUNT_ID=655bd72036df93c103f655230cf9ade7
-cp .env.example .env.local           # fill in the secrets
-./deploy.sh                          # deploys and re-applies env vars
+```sql
+SELECT clerk_user_id, COUNT(*) AS n
+FROM users
+WHERE clerk_user_id IS NOT NULL
+GROUP BY clerk_user_id
+HAVING COUNT(*) > 1;
 ```
 
-Deploying to a staging project instead of live: `PROJECT=nahalabs-bookings-next ./deploy.sh`.
-
-Database changes: `npx wrangler d1 execute nahalabs-bookings --remote --file schema.sql`.
-
-## Database
-
-`schema.sql` is the real schema, read back from the live database. The tables
-that matter:
-
-- `users` — one row per host: email, name, display name, `slug` (the booking link), time zone, meeting title, `durations`, `clerk_user_id`.
-- `availability` — one row per weekday range: `weekday` 0-6, `start_min`, `end_min` (minutes from midnight, host's time zone).
-- `bookings` — one row per booking. **`start_ts` is epoch milliseconds**, not seconds. `reminders` is a JSON array of minutes-before.
-- `host_settings` — meeting location / video link per host.
-- `mail_outbox`, `mail_events`, `reminders_sent` — email log and reminder bookkeeping.
-- `sessions`, `password_resets`, `ratelimit`, `google_accounts` — from the old app; unused by this one except `ratelimit`.
-
-## Why there is no Google button
-
-The old app offered "Connect Google Calendar" through a Google OAuth client
-that only had sensitive scopes and was never verified by Google. Every user hit
-a Google "Access blocked" screen and the app could not be used by anyone new.
-The rebuild removed the Google flow entirely and replaced it with the private
-`.ics` feed, which needs no Google review and no per-user consent screen.
-
-If a Google integration is ever wanted again, it needs a Google Cloud project
-with a verified OAuth consent screen, a published privacy policy on the same
-domain as the home page, and Google's sensitive-scope review. That is a
-multi-day process, not a code change.
-
-## Notes and history
-
-`NOTES.md` records how the original app behaved, what was recovered from the
-live site, and what changed in this rebuild. Read it before changing behaviour.
-
-## Cleanup checklist after a migration
-
-Anything created for a migration (staging project, DNS records, API tokens,
-test accounts, extra mail keys) is listed with its exact name and where to
-revoke or delete it in the migration report that accompanies this repository.
-
-## Hours, meeting length and slot interval
-
-Three separate settings, because they are three different things:
-
-| Setting | Where | What it does |
-| --- | --- | --- |
-| Weekly hours | Dashboard, Weekly hours | The blocks a host will meet in. A day can hold up to six blocks (a morning and an evening, say). Blocks on the same day may not overlap. |
-| Meeting length | Dashboard, Your details | How long the meeting runs. |
-| Slot interval | Dashboard, Your details | How often a start time is offered. A 45-minute meeting can start every 15 minutes, every 45, or every hour. Stored in `host_settings.slot_min`; null means 15. |
-
-`host_settings.slot_min` arrives with `migrations/2026-12-14-slot-interval.sql`.
-The code falls back to 15 minutes until that column exists, so deploying before
-the migration does not break anything:
+Wrangler does not load `.env.local` for these manual migration commands; use an authenticated Wrangler session or export the required Cloudflare credentials first. Example only (confirm the database name, account and migration order first; replace the name if needed):
 
 ```bash
-npx wrangler d1 execute nahalabs-bookings --remote --file migrations/2026-12-14-slot-interval.sql
+export D1_DATABASE_NAME=nahalabs-bookings
+npx wrangler d1 execute "$D1_DATABASE_NAME" --remote \
+  --file migrations/2026-12-14-slot-interval.sql
+npx wrangler d1 execute "$D1_DATABASE_NAME" --remote \
+  --file migrations/2026-12-16-release-hardening.sql
 ```
 
-## Rate limiting
+If the slot-interval migration is already recorded/applied, do not run it again. Never run a schema migration against production as part of an unreviewed deploy.
 
-`POST /api/u/<slug>/book` is public and unauthenticated, so it is limited to 12
-bookings from one address in ten minutes and 40 against one host's page. The
-counters live in the `ratelimit` table; a limiter failure never blocks a
-booking. The response is `429` with `Retry-After`.
+## Configuration and secrets
 
-## Google Calendar, when a host connects one
+Copy `.env.example` to `.env.local` (which is git-ignored), fill it from the correct Cloudflare, Clerk, Resend and Turnstile environments, and keep it private. Generate separate random values for `APP_SIGNING_KEY` and `REMINDER_CRON_KEY` (at least 32 characters each). Do not put secret values in `wrangler.toml`, source files, command-line arguments or chat.
 
-The `.ics` feed needs nothing from Google. If a host has connected a calendar
-(`GOOGLE_CONNECT_ON=1` and their own consent), a booking is also written into it,
-a reschedule moves that event, and a cancellation - by the guest or by the host -
-deletes it. A Google failure never changes the booking itself.
+The deploy helper requires:
 
-## Tests
+- Cloudflare: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_D1_DATABASE_ID`; `D1_DATABASE_NAME` defaults to `nahalabs-bookings`, and `PROJECT` / `BRANCH` are optional (defaults: `nahalabs-bookings` / `main`).
+- Site and mail: `SITE_URL`, `FROM_EMAIL`, `HOST_FROM_EMAIL`, `RESEND_API_KEY`.
+- Clerk: `CLERK_ISSUER`, `CLERK_SECRET_KEY`. The browser publishable key is public and remains in `site/index.html` for the configured Clerk frontend.
+- Protection: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`; production uses `TURNSTILE_REQUIRED=1` and `TEST_MODE=0`.
+- Booking security: `APP_SIGNING_KEY`, `REMINDER_CRON_KEY`; optional legacy `REMINDER_KEY` only during migration of the scheduler and any existing calendar-feed URLs signed with the old key.
+- Optional Google Calendar: keep `GOOGLE_CONNECT_ON=0` until OAuth callback URLs, consent/scopes, account persistence, read/write behavior and user-facing disclosures have been separately checked. If set to `1`, provide `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+`npm run deploy` invokes `deploy.sh`/`scripts/deploy.py`. The helper builds a temporary Wrangler config, passes secret values to Wrangler on stdin, configures production and preview secrets, then deploys the `site/` Pages bundle. It does **not** apply migrations, configure a scheduler, test a provider, or verify the production site. Use this reviewed helper rather than a raw Pages deploy so required public variables and secrets are not accidentally omitted. Run it only after confirming project, branch, account and database IDs.
+
+## Local verification
 
 ```bash
+npm run check
 npm test
+python3 -m py_compile scripts/deploy.py
+bash -n deploy.sh
 ```
 
-`test/` runs the real handlers against an in-memory SQLite engine with the
-network stubbed: the booking lifecycle (slots, booking, the refusals, the race
-for one slot, reschedule, cancel, rate limiting), the reminder sweep, the
-calendar file, and wall-clock conversion across daylight-saving changes.
-`.github/workflows/test.yml` runs the same suite on every push and pull request.
+The tests use an in-memory SQLite database and stubbed network calls. They cover booking creation and collision checks, guest-time-zone slot filtering, booking limits, reschedule/cancel revisions, reminder idempotency and retries, Turnstile fail-closed configuration, calendar availability failures, calendar files, and daylight-saving conversions. Passing these tests does not verify Cloudflare D1, Clerk, Resend, Turnstile, Google, a calendar app or the configured scheduler.
+
+## Release checklist
+
+1. Review this branch's diff and run the full test/syntax checks.
+2. Verify and back up the existing D1 database; apply only the missing migrations in order.
+3. Check every environment-specific value and required sender/site verification in Cloudflare, Clerk, Resend and Turnstile.
+4. Keep Google disabled unless its separate OAuth and calendar tests are complete.
+5. Configure a scheduler to call `/api/cron/reminders` with `x-reminder-key`; migrate existing calendar-feed subscriptions to their current dashboard links as well. Remove `REMINDER_KEY` only after both the scheduler and feed subscriptions have moved; then delete that legacy secret from the Cloudflare production and preview environments. Verify cadence and first-run behavior without sending stale reminders.
+6. Deploy only after an explicit release decision. Test with controlled accounts and mailboxes, confirm a guest-time-zone booking end-to-end, verify guest and host messages, calendar files/feed, reschedule, cancellation and reminder retries, and inspect logs.
+7. Publish reviewed privacy and terms notices before inviting public use.
+
+`NOTES.md` is a historical handover from earlier rebuild work; it is not the current operational guide. This README and the code/configuration in the current branch take precedence.

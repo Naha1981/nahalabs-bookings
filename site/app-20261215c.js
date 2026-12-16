@@ -9,7 +9,8 @@ function pm(s) { const [h, m] = s.split(":").map(Number); return h * 60 + m; }
 function remLabel(m) { return m === 15 ? "15 minutes" : m === 30 ? "30 minutes" : m === 60 ? "1 hour" : m === 1440 ? "1 day" : m + " minutes"; }
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 2600); }
 async function api(path, body) {
-  const t = await clerkToken();
+  const isPublic = path.startsWith("/api/u/") || path.startsWith("/api/b/") || path.startsWith("/api/public-config");
+  const t = isPublic ? null : await clerkToken();
   const headers = {};
   if (body) headers["Content-Type"] = "application/json";
   if (t) headers["Authorization"] = "Bearer " + t;
@@ -17,9 +18,23 @@ async function api(path, body) {
   let j = {}; try { j = await r.json(); } catch (e) { }
   return { ok: r.ok, status: r.status, ...j };
 }
+let publicConfigPromise;
+function publicConfig() {
+  if (!publicConfigPromise) publicConfigPromise = fetch("/api/public-config").then(async response => {
+    if (!response.ok) throw new Error("public config unavailable");
+    return await response.json();
+  }).catch(() => ({ turnstile_required: true, turnstile_site_key: "" }));
+  return publicConfigPromise;
+}
+async function waitForTurnstile() {
+  for (let i = 0; i < 100; i++) {
+    if (window.turnstile && typeof window.turnstile.render === "function") return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return false;
+}
 
 /* ---------- Clerk auth ---------- */
-const CLERK_PK = "pk_test_cHJvcGVyLWxpb25maXNoLTM4MzAuY2xlcmsuYWNjb3VudHMuZGV2JA";
 const clerkReady = (async () => {
   for (let i = 0; i < 200; i++) { if (window.Clerk && window.Clerk.load) break; await new Promise(r => setTimeout(r, 100)); }
   const c = window.Clerk;
@@ -60,13 +75,13 @@ function mountClerk(kind) {
     } catch (e) { console.warn("clerk mount failed", e); el.innerHTML = '<p class="err">Sign-in could not load. Refresh the page.</p>'; }
   });
 }
-function go(p) { history.pushState({}, "", p); route(); window.scrollTo(0, 0); }
+function go(p) { const menu = $("#navlinks"); if (menu) menu.style.display = ""; history.pushState({}, "", p); route(); window.scrollTo(0, 0); }
 window.onpopstate = route;
 document.addEventListener("click", e => {
   const a = e.target.closest("a[data-go]");
   if (a) { e.preventDefault(); go(a.getAttribute("href")); return; }
   const an = e.target.closest("a[data-anchor]");
-  if (an) { e.preventDefault(); const id = an.getAttribute("href").split("#")[1]; if (location.pathname !== "/") { go("/"); setTimeout(() => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth" }); }, 60); } else { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth" }); } }
+  if (an) { e.preventDefault(); const menu = $("#navlinks"); if (menu) menu.style.display = ""; const id = an.getAttribute("href").split("#")[1]; if (location.pathname !== "/") { go("/"); setTimeout(() => { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth" }); }, 60); } else { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: "smooth" }); } }
 });
 
 /* ---------- icons ---------- */
@@ -87,24 +102,46 @@ const I = {
 /* ---------- nav / footer ---------- */
 function setTheme() { const d = document.documentElement; d.dataset.theme = d.dataset.theme === "dark" ? "light" : "dark"; try { localStorage.setItem("nb_theme", d.dataset.theme); } catch (e) { } }
 function themeBtn() { return '<button class="icon-btn" id="tg" aria-label="Toggle colour theme">' + (document.documentElement.dataset.theme === "dark" ? "☀" : "☾") + "</button>"; }
+function wireMobileNav() {
+  const button = $("#burger"), links = $("#navlinks");
+  if (!button || !links) return;
+  button.onclick = () => {
+    const open = getComputedStyle(links).display !== "none";
+    links.style.display = open ? "none" : "flex";
+  };
+}
+function showMobileAuth(show) {
+  document.querySelectorAll("#navlinks .mobile-auth").forEach(link => { link.hidden = !show; });
+}
 function navPublic() {
+  showMobileAuth(true);
   navx.innerHTML = '<a class="btn btn-ghost" href="/login" data-go>Sign in</a><a class="btn btn-dark" href="/signup" data-go>Sign up</a>' + themeBtn();
   $("#tg").onclick = () => { setTheme(); navPublic(); };
-  $("#burger").onclick = () => { const n = $("#navlinks"); n.style.display = n.style.display === "flex" ? "none" : "flex"; };
+  wireMobileNav();
 }
 function navGuest() {
+  showMobileAuth(true);
   navx.innerHTML = themeBtn();
   const t = $("#tg"); if (t) t.onclick = () => { setTheme(); navGuest(); };
   const nl = $("#navlinks"); if (nl) nl.style.display = "none";
+  wireMobileNav();
 }
 function navPrivate() {
+  showMobileAuth(false);
   navx.innerHTML = '<a class="btn btn-ghost" href="/app" data-go>Dashboard</a><button class="btn btn-outline" id="lo">Log out</button>' + themeBtn();
   $("#tg").onclick = () => { setTheme(); navPrivate(); };
+  wireMobileNav();
   $("#lo").onclick = async () => { const c = await clerkReady; if (c) { try { await c.signOut(); } catch (e) { } } go("/"); };
 }
 function footer() {
   foot.classList.remove("hide");
-  foot.innerHTML = '<div class="wrap"><div class="cols"><div><div class="brand"><span class="mark">N</span> NahaLabs</div><p class="small" style="margin-top:14px;max-width:280px;opacity:.8">Scheduling software built by NahaLabs. Bookings, reminders and calendar invites in one place.</p></div><div><h4>Product</h4><a href="/#product" data-anchor>Booking page</a><a href="/#reminders" data-anchor>Reminders</a><a href="/#how" data-anchor>How it works</a></div><div><h4>Account</h4><a href="/login" data-go>Log in</a><a href="/signup" data-go>Create an account</a><a href="/forgot" data-go>Reset password</a></div><div><h4>Contact</h4><a href="mailto:ai-solutions@nahalabs.co.za">ai-solutions@nahalabs.co.za</a><a href="https://nahalabs.co.za" target="_blank" rel="noopener">nahalabs.co.za</a></div></div><div class="bottom"><span>© ' + new Date().getFullYear() + ' NahaLabs. All rights reserved.</span><span>Made in South Africa</span></div></div>';
+  foot.innerHTML = `<div class="wrap"><div class="cols">
+    <div><div class="brand"><span class="mark">N</span> NahaLabs</div>
+      <p class="small" style="margin-top:14px;max-width:280px;opacity:.8">An early-release product for simple one-to-one booking pages. Email and calendar behavior depends on configuration.</p></div>
+    <div><h4>Product</h4><a href="/#product" data-anchor>Booking page</a><a href="/#reminders" data-anchor>Reminders</a><a href="/#how" data-anchor>How it works</a></div>
+    <div><h4>Account</h4><a href="/login" data-go>Log in</a><a href="/signup" data-go>Create an account</a><a href="/forgot" data-go>Reset password</a></div>
+    <div><h4>Policies and contact</h4><p class="small" style="max-width:260px;opacity:.8">Privacy and terms are not yet published. Please do not submit sensitive information.</p><a href="https://nahalabs.co.za" target="_blank" rel="noopener">NahaLabs website</a></div>
+  </div><div class="bottom"><span>© ${new Date().getFullYear()} NahaLabs. All rights reserved.</span><span>Made in South Africa</span></div></div>`;
 }
 window.addEventListener("scroll", () => { nav.classList.toggle("scrolled", window.scrollY > 6); }, { passive: true });
 function reveals() {
@@ -131,32 +168,30 @@ function route() {
 
 /* ---------- home ---------- */
 const TABS = [
-  { id: "book", icon: I.cal, label: "Booking page", chip: "Booking page", title: "A booking page that looks like your business", body: "Your name, your meeting, your hours. Guests see real availability in their own time zone and pick a slot in two taps.", mock: "slots" },
-  { id: "remind", icon: I.bell, label: "Reminders", chip: "Reminders", title: "Reminders at the times you choose", body: "15 minutes, 30 minutes, 1 hour or 1 day before. Pick one or several. Each one is a separate email and a separate calendar alarm.", mock: "remind" },
-  { id: "invite", icon: I.cal, label: "Calendar invite", chip: "Calendar invite", title: "A calendar invite in the guest's inbox", body: "Both sides get a proper invitation they can accept, with the join link, the time in their zone and the alarms you chose.", mock: "invite" },
-  { id: "hours", icon: I.clock, label: "Your hours", chip: "Availability", title: "Your hours, edited by you", body: "Log in and change your week whenever it changes. No email to an admin, no waiting for someone else to update a link.", mock: "hours" }
+  { id: "book", icon: I.cal, label: "Booking page", chip: "One-to-one bookings", title: "A straightforward page for one-to-one meetings", body: "Set one meeting title, your weekly hours, and the lengths you offer. Share one link; guests choose a time in their selected time zone.", mock: "slots" },
+  { id: "remind", icon: I.bell, label: "Reminders", chip: "Scheduled reminders", title: "Choose when a reminder is scheduled", body: "Select 15 minutes, 30 minutes, 1 hour, or 1 day before. Email delivery depends on the configured mail provider and scheduler.", mock: "remind" },
+  { id: "invite", icon: I.cal, label: "Calendar file", chip: "Calendar file", title: "A standard .ics invitation", body: "Booking emails include an .ics invitation when the mail provider accepts the message. Calendar apps may display it differently.", mock: "invite" },
+  { id: "hours", icon: I.clock, label: "Your hours", chip: "Weekly availability", title: "Publish your weekly availability", body: "Set recurring weekly time blocks, meeting lengths, and a booking window. Exceptions, buffers, and date-specific overrides are not included.", mock: "hours" }
 ];
 function mockFor(kind) {
   if (kind === "slots") return '<div class="mock-card"><div class="mock-row"><div class="avatar">LB</div><div><b style="font-size:14px">Intro call</b><div class="small mut">30 min · Africa/Johannesburg</div></div></div><div class="slotgrid"><div class="slot">09:00</div><div class="slot on">09:30</div><div class="slot">10:00</div><div class="slot">10:30</div><div class="slot">11:00</div><div class="slot">11:30</div></div></div>';
-  if (kind === "remind") return '<div class="mock-card"><div class="mock-row"><div class="avatar">' + I.bell + '</div><div><b style="font-size:14px">Reminders</b><div class="small mut">Sent automatically</div></div></div><div style="margin-top:12px;display:grid;gap:8px"><div class="pill-ok">15 minutes before</div><div class="pill-ok" style="background:#F1F0EA;color:#6B5B33">1 day before</div></div></div>';
-  if (kind === "invite") return '<div class="mock-card"><div class="mock-row"><div class="avatar">' + I.cal + '</div><div><b style="font-size:14px">meeting.ics</b><div class="small mut">Accepted · added to calendar</div></div></div><div class="pill-ok" style="margin-top:14px">' + "Invite delivered" + '</div></div>';
+  if (kind === "remind") return '<div class="mock-card"><div class="mock-row"><div class="avatar">' + I.bell + '</div><div><b style="font-size:14px">Reminders</b><div class="small mut">Scheduled before the meeting</div></div></div><div style="margin-top:12px;display:grid;gap:8px"><div class="pill-ok">15 minutes before</div><div class="pill-ok" style="background:#F1F0EA;color:#6B5B33">1 day before</div></div></div>';
+  if (kind === "invite") return '<div class="mock-card"><div class="mock-row"><div class="avatar">' + I.cal + '</div><div><b style="font-size:14px">meeting.ics</b><div class="small mut">Standard .ics invitation</div></div></div><div class="pill-ok" style="margin-top:14px">' + "Calendar file created" + '</div></div>';
   return '<div class="mock-card"><div class="mock-row"><div class="avatar">' + I.clock + '</div><div><b style="font-size:14px">Weekly hours</b><div class="small mut">Mon–Fri · 09:00–17:00</div></div></div><div style="margin-top:12px;display:grid;gap:6px">' + ["Mon", "Tue", "Wed", "Thu", "Fri"].map(d => '<div style="display:flex;justify-content:space-between;font-size:12.5px;color:#3E5A50"><span>' + d + '</span><span>09:00 – 17:00</span></div>').join("") + '</div></div>';
 }
 async function home() {
   navPublic(); footer();
-  const me = await api("/api/me");
-  if (me.ok) navx.innerHTML = '<a class="btn btn-ghost" href="/app" data-go>Dashboard</a><a class="btn btn-dark" href="/app" data-go>Open my page</a>' + themeBtn();
   if ($("#tg")) $("#tg").onclick = () => { setTheme(); home(); };
   app.innerHTML = `
   <section class="hero">
     <div class="hero-card">
       <div class="hero-in">
-        <h1>The work around<br>meetings, handled.</h1>
-        <p class="sub">Booking pages, invites and reminders that arrive.</p>
+        <h1>Simple one-to-one<br>booking pages.</h1>
+        <p class="sub">Share your availability, let guests pick a time, and keep the booking in one place.</p>
         <div class="hero-cta">
           <a class="btn btn-white btn-lg" href="/signup" data-go>Create your booking page</a>
         </div>
-        <p class="hero-alt">R149 a month per host · 14 days free, no card · first 20 hosts R99 for the first year</p>
+        <p class="hero-alt">Early release: one host, one meeting type, and recurring weekly hours.</p>
       </div>
       <div class="prod" id="product">
         <div class="tabs" role="tablist" aria-label="Product">
@@ -173,10 +208,10 @@ async function home() {
     <div class="wrap split">
       <div class="reveal">
         <div class="chip"><span class="dot"></span> Scheduling</div>
-        <h2 class="display" style="margin-top:14px">A better way to book your meetings</h2>
+        <h2 class="display" style="margin-top:14px">A simple booking flow</h2>
         <div class="acc" id="acc">
           <div class="acc-item open"><button class="acc-head">${I.cal} Reminders that fit the meeting</button><div class="acc-body"><p>15 minutes, 30 minutes, 1 hour or 1 day before.</p></div></div>
-          <div class="acc-item"><button class="acc-head">${I.users} Meeting templates for every scenario</button><div class="acc-body"><p>Title, length and join link, set once.</p></div></div>
+          <div class="acc-item"><button class="acc-head">${I.users} One meeting type</button><div class="acc-body"><p>Set one title and choose which meeting lengths guests can book.</p></div></div>
           <div class="acc-item"><button class="acc-head">${I.link} One link, everywhere</button><div class="acc-body"><p>Email signature, proposal or WhatsApp.</p></div></div>
           <div class="acc-item"><button class="acc-head">${I.clock} Hours you control</button><div class="acc-body"><p>Change your week, the page updates.</p></div></div>
         </div>
@@ -194,30 +229,31 @@ async function home() {
 
   <section class="section tight" id="how">
     <div class="wrap">
-      <div class="center reveal" style="margin-bottom:44px"><p class="eyebrow">How it works</p><h2 class="display">Three steps, then it runs</h2></div>
+      <div class="center reveal" style="margin-bottom:44px"><p class="eyebrow">How it works</p><h2 class="display">How the booking page works</h2></div>
       <div class="grid-3">
         <div class="tile reveal"><div class="ic">${I.users}</div><h3>1. Create your account</h3><p>Name, title, hours. Two minutes.</p></div>
         <div class="tile reveal"><div class="ic">${I.link}</div><h3>2. Share your link</h3><p>Your real availability, in their time zone.</p></div>
-        <div class="tile reveal"><div class="ic">${I.bell}</div><h3>3. It handles the rest</h3><p>Invite, reminders, every booking logged.</p></div>
+        <div class="tile reveal"><div class="ic">${I.bell}</div><h3>3. It handles the rest</h3><p>Booking details are saved; email messages depend on provider setup.</p></div>
       </div>
     </div>
   </section>
 
   <section class="section tight">
     <div class="wrap">
-      <div class="center reveal" style="margin-bottom:44px"><p class="eyebrow">Why teams pick it</p><h2 class="display">Software, not a bare form</h2></div>
+      <div class="center reveal" style="margin-bottom:44px"><p class="eyebrow">Included in this release</p><h2 class="display">The essentials for one-to-one bookings</h2></div>
       <div class="grid-3">
-        <div class="tile reveal"><div class="ic">${I.spark}</div><h3>Built to be shown</h3><p>Your brand, no third-party badges.</p></div>
-        <div class="tile reveal"><div class="ic">${I.cal}</div><h3>Invites that land</h3><p>A standard calendar file every app accepts.</p></div>
-        <div class="tile reveal"><div class="ic">${I.bell}</div><h3>No silent no-shows</h3><p>Reminders send themselves.</p></div>
+        <div class="tile reveal"><div class="ic">${I.spark}</div><h3>Host details</h3><p>Set a meeting title and share your available times.</p></div>
+        <div class="tile reveal"><div class="ic">${I.cal}</div><h3>Calendar file</h3><p>A standard .ics attachment is generated for booking emails.</p></div>
+        <div class="tile reveal"><div class="ic">${I.bell}</div><h3>Reminder options</h3><p>Choose reminder times; delivery depends on the email and scheduler setup.</p></div>
       </div>
     </div>
   </section>
 
   <section class="band">
     <div class="band-in reveal">
-      <h2>From the first meeting<br>to the follow-up</h2>
-      <a class="btn btn-white btn-lg" href="/signup" data-go>Start free</a>
+      <h2>Start with one simple<br>booking page.</h2>
+      <p class="release-note">This early release is for one host and one meeting type. Team and group bookings, payments, video integrations, Outlook sync, embeds, and webhooks are not included. It is not a Calendly or Cal.com replacement.</p>
+      <a class="btn btn-white btn-lg" href="/signup" data-go>Create an account</a>
     </div>
   </section>`;
   renderTab(0);
@@ -261,7 +297,7 @@ async function signInStart(email) {
   const created = await c.client.signIn.create({ identifier: email });
   const factors = created.supportedFirstFactors || [];
   const emailFactor = factors.find(f => f.strategy === "email_code");
-  if (!emailFactor) throw new Error("That account cannot sign in with a code. Write to ai-solutions@nahalabs.co.za and we will sort it out.");
+  if (!emailFactor) throw new Error("That account cannot sign in with a code. Please contact NahaLabs support.");
   await created.prepareFirstFactor({ strategy: "email_code", emailAddressId: emailFactor.emailAddressId });
   return created;
 }
@@ -297,7 +333,7 @@ async function login() {
       ${authButtons()}
       <div class="err" id="anote" role="alert"></div>
     </form>
-    <p class="auth-foot">Don't have an account? <a href="/signup" data-go>Sign up for free</a></p>`);
+    <p class="auth-foot">Don't have an account? <a href="/signup" data-go>Create an account</a></p>`);
   wireAuthButtons();
   let si = null;
   $("#af").onsubmit = async e => {
@@ -399,25 +435,35 @@ async function dash() {
   if (!me2.ok) return go("/login");
   navPrivate(); footer();
   const u = me2.user, base = u.site_url || location.origin, link = base + "/u/" + u.slug;
+  const settingsResponse = await api("/api/host/settings");
+  const hostSettings = settingsResponse.ok ? settingsResponse : {
+    meeting_title: u.meeting_title, durations: u.durations || [30],
+    slot_min: u.slot_min || 15, min_notice_min: (me2.booking_settings || {}).min_notice_min ?? 60,
+    max_days_ahead: (me2.booking_settings || {}).max_days_ahead ?? 90,
+  };
+  const savedDurations = Array.isArray(hostSettings.durations) && hostSettings.durations.length ? hostSettings.durations.map(Number) : [30];
+  const durationChoices = [...new Set([...savedDurations, 15, 30, 45, 60, 90, 120])].sort((a, b) => a - b);
   const tzs = (Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : ["Africa/Johannesburg"]);
   const av = {}; (me.availability || []).forEach(r => { (av[r.weekday] = av[r.weekday] || []).push(r); });
   const order = [1, 2, 3, 4, 5, 6, 0];
   app.innerHTML = `<div class="dash">
     <div class="dash-head"><div><h1>Hello, ${esc((u.display_name || "").split(" ")[0] || "there")}</h1></div></div>
-    <div class="card" style="margin-bottom:22px"><h2>Your meeting</h2>
-      <div class="field"><label for="mt">Meeting title</label><input class="input" id="mt" value="${esc(u.meeting_title)}"></div>
-      <div class="field"><label for="dm">Meeting length</label>
-        <input class="input" id="dm" type="number" min="5" max="720" step="5" value="${u.durations[0]}" style="max-width:110px">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-          <button type="button" class="btn btn-outline" id="q15">15 min</button>
-          <button type="button" class="btn btn-outline" id="q30">30 min</button>
-          <button type="button" class="btn btn-outline" id="q60">1 hour</button>
+    <div class="card booking-defaults" style="margin-bottom:22px"><h2>Your booking defaults</h2>
+      <div class="field"><label for="mt">Meeting title</label><input class="input" id="mt" maxlength="100" value="${esc(hostSettings.meeting_title || u.meeting_title)}"></div>
+      <div class="booking-settings-grid">
+        <fieldset class="durations-field"><legend>Meeting lengths guests can choose</legend>
+          <div class="duration-checks">${durationChoices.map(minutes => `<label class="duration-check"><input type="checkbox" name="offered-duration" value="${minutes}" ${savedDurations.includes(minutes) ? "checked" : ""}><span>${lenLabel(minutes)}</span></label>`).join("")}</div>
+          <div class="note">Select one or more offered lengths.</div>
+        </fieldset>
+        <div class="booking-window-fields">
+          <div class="field"><label for="mn">Minimum notice</label><div class="number-suffix"><input class="input" id="mn" type="number" min="0" max="43200" step="15" value="${Number(hostSettings.min_notice_min ?? 60)}"><span>minutes</span></div></div>
+          <div class="field"><label for="mh">Maximum booking horizon</label><div class="number-suffix"><input class="input" id="mh" type="number" min="1" max="730" step="1" value="${Number(hostSettings.max_days_ahead ?? 90)}"><span>days</span></div></div>
         </div>
       </div>
-      <button class="btn btn-dark" id="ps">Save</button>
+      <div class="err" id="hse" role="alert"></div><button class="btn btn-dark" id="ps">Save booking settings</button>
     </div>
     <div class="card" style="margin-bottom:22px"><h2>Your booking link</h2><div class="copyrow"><input class="input" id="lk" value="${esc(link)}" readonly><button class="btn btn-outline" id="cp">Copy</button><a class="btn btn-dark" href="${esc(link)}" target="_blank" rel="noopener">Open page</a></div></div>
-    ${u.feed_path ? `<div class="card" style="margin-bottom:22px"><h2>Your calendar</h2><div class="copyrow"><input class="input" id="fd" value="${esc(base + u.feed_path)}" readonly><button class="btn btn-outline" id="fcp">Copy</button></div>${u.calendar && u.calendar.configured ? `<div style="margin-top:16px;border-top:1px solid rgba(0,0,0,.08);padding-top:14px">${u.calendar.connected ? `<p class="mut small" style="margin-bottom:10px">Google Calendar: ${esc(u.calendar.email || "connected")}</p><button class="btn btn-outline" id="gd">Disconnect Google Calendar</button>` : `<button class="btn btn-outline" id="gc">Connect Google Calendar</button>`}</div>` : ""}</div>` : ""}
+    ${u.feed_path ? `<div class="card" style="margin-bottom:22px"><h2>Your calendar</h2><div class="copyrow"><input class="input" id="fd" value="${esc(base + u.feed_path)}" readonly><button class="btn btn-outline" id="fcp">Copy</button></div>${u.calendar && u.calendar.configured ? `<div style="margin-top:16px;border-top:1px solid rgba(0,0,0,.08);padding-top:14px">${u.calendar.connected ? `<p class="mut small" style="margin-bottom:10px">Google Calendar: ${esc(u.calendar.email || "connected")}</p>${u.calendar.check ? "" : '<p class="err" style="margin-bottom:10px">Availability checking is not configured for this connection. Disconnect and connect it again before accepting bookings.</p>'}<button class="btn btn-outline" id="gd">Disconnect Google Calendar</button>` : `<button class="btn btn-outline" id="gc">Connect Google Calendar</button>`}</div>` : ""}</div>` : ""}
     <div class="grid-2" style="align-items:start">
       <div class="card"><h2>Your details</h2>
         <div class="field"><label for="dn">Display name</label><input class="input" id="dn" value="${esc(u.display_name)}"></div>
@@ -440,6 +486,14 @@ async function dash() {
     </div>
     <div class="card" style="margin-top:22px"><h2>Upcoming bookings</h2><div id="bl" class="mut small">Loading…</div></div>
   </div>`;
+  const durationInputs = [...document.querySelectorAll('input[name="offered-duration"]')];
+  durationInputs.forEach(input => input.addEventListener("change", () => {
+    const selected = durationInputs.filter(item => item.checked).length;
+    if (selected > 8) {
+      input.checked = false;
+      $("#hse").textContent = "Choose no more than 8 meeting lengths.";
+    } else if ($("#hse").textContent === "Choose no more than 8 meeting lengths.") $("#hse").textContent = "";
+  }));
   $("#cp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(link); $("#cp").textContent = "Copied"; toast("Link copied"); };
   if ($("#fcp")) $("#fcp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText($("#fd").value); $("#fcp").textContent = "Copied"; toast("Calendar link copied"); };
   if ($("#gc")) $("#gc").onclick = async () => { const r = await api("/api/google/start"); if (r.url) { location.href = r.url; return; } toast(r.error === "unavailable" ? "Google Calendar is not available right now. Everything else works." : "Could not start Google Calendar. You can try again later."); };
@@ -451,15 +505,45 @@ async function dash() {
     else if (gq === "error") toast("Google Calendar did not connect. You can try again later.");
     history.replaceState(null, "", location.pathname);
   }
-  const setLen = v => { const el = $("#dm"); if (el) el.value = v; };
-  if ($("#q15")) $("#q15").onclick = () => setLen(15);
-  if ($("#q30")) $("#q30").onclick = () => setLen(30);
-  if ($("#q60")) $("#q60").onclick = () => setLen(60);
-  const saveProfile = async () => {
-    const r = await api("/api/profile", { display_name: $("#dn").value, meeting_title: $("#mt").value, meeting_location: $("#ml").value, timezone: $("#tz").value, slug: $("#sl").value.trim(), duration_min: +$("#dm").value, slot_min: +$("#si").value });
-    if (r.ok) { toast("Saved"); setTimeout(dash, 500); } else { toast(r.error || "Could not save."); const pe = $("#pe"); if (pe) pe.textContent = r.error || "Could not save."; }
+  const saveBookingSettings = async () => {
+    const durations = [...document.querySelectorAll('input[name="offered-duration"]')]
+      .filter(input => input.checked).map(input => Number(input.value));
+    const message = $("#hse");
+    if (!durations.length || durations.length > 8) {
+      message.textContent = durations.length ? "Choose no more than 8 meeting lengths." : "Choose at least one meeting length.";
+      return;
+    }
+    const response = await api("/api/host/settings", {
+      meeting_title: $("#mt").value,
+      durations,
+      min_notice_min: Number($("#mn").value),
+      max_days_ahead: Number($("#mh").value),
+    });
+    if (response.ok) {
+      message.textContent = "";
+      toast("Booking settings saved");
+    } else {
+      message.textContent = response.error || "Could not save booking settings.";
+      toast(message.textContent);
+    }
   };
-  $("#ps").onclick = saveProfile;
+  const saveProfile = async () => {
+    const response = await api("/api/profile", {
+      display_name: $("#dn").value,
+      meeting_title: $("#mt").value,
+      meeting_location: $("#ml").value,
+      timezone: $("#tz").value,
+      slug: $("#sl").value.trim(),
+      slot_min: Number($("#si").value),
+    });
+    if (response.ok) { toast("Details saved"); setTimeout(dash, 500); }
+    else {
+      toast(response.error || "Could not save.");
+      const error = $("#pe");
+      if (error) error.textContent = response.error || "Could not save.";
+    }
+  };
+  $("#ps").onclick = saveBookingSettings;
   if ($("#ps2")) $("#ps2").onclick = saveProfile;
   function wireAvailRows() {
     document.querySelectorAll(".av-del").forEach(b => b.onclick = () => {
@@ -491,9 +575,22 @@ async function dash() {
     if (r.ok) { $("#ae").textContent = ""; toast("Hours saved"); } else $("#ae").textContent = r.error || "Could not save.";
   };
   const bl = await api("/api/bookings");
-  const upcoming = (bl.bookings || []).filter(b => b.status !== "cancelled");
-  $("#bl").innerHTML = upcoming.length ? upcoming.map(b => `<div class="bk"><div><span class="who">${esc(b.guest_name)}</span> <span class="mut">${esc(b.guest_email)}</span><br><span class="small mut">${esc(b.date)} at ${hm(b.start_min)} (${esc(tzLabel(u.timezone))}) · ${b.duration} min${b.notes ? " · " + esc(b.notes) : ""}</span></div><button class="btn btn-outline" data-c="${b.id}">Cancel</button></div>`).join("") : "No bookings.";
-  document.querySelectorAll("[data-c]").forEach(btn => btn.onclick = async () => { if (confirm("Cancel this booking? The guest is told.")) { await api("/api/bookings/" + btn.dataset.c + "/cancel", {}); dash(); } });
+  if (!bl.ok) {
+    $("#bl").textContent = bl.error || "Could not load upcoming bookings.";
+    return;
+  }
+  const upcoming = (bl.bookings || []).filter(booking => booking.status === "confirmed");
+  $("#bl").innerHTML = upcoming.length ? upcoming.map(booking => `<div class="bk"><div><span class="who">${esc(booking.guest_name)}</span> <span class="mut">${esc(booking.guest_email)}</span><br><span class="small mut">${esc(booking.date)} at ${hm(booking.start_min)} (${esc(tzLabel(u.timezone))}) · ${Number(booking.duration)} min${booking.notes ? " · " + esc(booking.notes) : ""}</span></div><button class="btn btn-outline" data-c="${esc(booking.id)}">Cancel</button></div>`).join("") : "No upcoming bookings.";
+  document.querySelectorAll("[data-c]").forEach(button => button.onclick = async () => {
+    if (!confirm("Cancel this booking? A cancellation email will be attempted.")) return;
+    const result = await api("/api/bookings/" + encodeURIComponent(button.dataset.c) + "/cancel", {});
+    if (!result.ok) { toast(result.error || "Could not cancel the booking."); return; }
+    const status = result.mail && result.mail.guest;
+    toast(status === "accepted" ? "Booking cancelled; email accepted for delivery."
+      : status === "queued" ? "Booking cancelled; email queued for retry."
+      : "Booking cancelled; email could not be queued.");
+    dash();
+  });
 }
 
 /* ---------- public booking page ---------- */
@@ -507,10 +604,39 @@ function availRow(day, r) {
 function initials(n) { return (n || "?").split(" ").filter(Boolean).slice(0, 2).map(x => x[0].toUpperCase()).join(""); }
 
 /* ---------- timezones: a visitor anywhere sees their own clock ---------- */
+let activeGuestTz = "";
+function validTz(value) { try { if (!value) return false; new Intl.DateTimeFormat("en-GB", { timeZone: value }); return true; } catch (e) { return false; } }
 function visitorTz() {
+  if (activeGuestTz && validTz(activeGuestTz)) return activeGuestTz;
   const q = new URLSearchParams(location.search).get("tz");
-  if (q) { try { new Intl.DateTimeFormat("en-GB", { timeZone: q }); return q; } catch (e) { } }
+  if (validTz(q)) return q;
+  try {
+    const saved = sessionStorage.getItem("nb_guest_tz");
+    if (validTz(saved)) return saved;
+  } catch (e) { }
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) { return "UTC"; }
+}
+function setVisitorTz(value) {
+  if (!validTz(value)) return;
+  activeGuestTz = value;
+  try { sessionStorage.setItem("nb_guest_tz", value); } catch (e) { }
+}
+function timeZoneOptions(current, host) {
+  let zones = ["UTC", "Africa/Johannesburg"];
+  try { if (Intl.supportedValuesOf) zones = zones.concat(Intl.supportedValuesOf("timeZone")); } catch (e) { }
+  zones.push(current || "UTC", host || "UTC");
+  return [...new Set(zones.filter(validTz))].sort((a, b) => a.localeCompare(b));
+}
+function ymdIn(ts, tz) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ts));
+  const get = type => parts.find(part => part.type === type).value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+function addYmd(ymd, days) { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); }
+function guestDays(count, tz) { const first = ymdIn(Date.now(), tz || visitorTz()); return [...Array(count)].map((_, index) => addYmd(first, index)); }
+function civilDateLabel(ymd) {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  return { weekday: new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" }).format(d), day: d.getUTCDate(), month: new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" }).format(d) };
 }
 function tzLabel(tz) { return String(tz || "UTC").replace(/_/g, " "); }
 function tzShort(tz) { try { const p = new Intl.DateTimeFormat("en-GB", { timeZone: tz, timeZoneName: "short" }).formatToParts(new Date()).find(x => x.type === "timeZoneName"); return p ? p.value : tzLabel(tz); } catch (e) { return tzLabel(tz); } }
@@ -536,21 +662,26 @@ function slotLabel(s, visitorZone, hostZone) {
 }
 async function booking(slug) {
   navGuest(); foot.innerHTML = ""; foot.classList.add("hide");
-  const h = await api("/api/u/" + slug);
+  const h = await api("/api/u/" + encodeURIComponent(slug));
   if (!h.ok) {
     app.innerHTML = `<div class="book"><div class="booked"><h1>Booking page not found</h1><p style="margin-top:22px"><a class="btn btn-dark" href="/" data-go>Go to NahaLabs Bookings</a></p></div></div>`;
     return;
   }
   const host = h.host;
-  let dur = host.durations[0], date = null, slot = null;
-  const today = new Date();
-  const days = [...Array(14)].map((_, i) => { const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i); return d; });
+  const durations = Array.isArray(host.durations) && host.durations.length ? host.durations : [30];
+  const maxDaysAhead = Math.max(1, Math.min(730, Number(host.max_days_ahead) || 90));
+  const maxDateCount = maxDaysAhead + 1;
+  let dur = Number(durations[0]) || 30, selectedSlot = null;
+  let visibleDayCount = Math.min(14, maxDateCount), days = guestDays(visibleDayCount, visitorTz()), curDay = 0;
+  let loadSequence = 0, turnstileWidget = null, turnstileToken = "", turnstileRequired = false;
+  const config = await publicConfig();
+  turnstileRequired = Boolean(config.turnstile_required);
   app.innerHTML = `<div class="book"><div class="book-shell">
     <aside class="book-side">
       <div class="brand"><span class="mark">N</span> NahaLabs</div>
       <div class="host"><div class="avatar">${esc(initials(host.display_name))}</div><div><b>${esc(host.display_name)}</b><div class="small mut">${esc(host.meeting_title)}</div></div></div>
       <h1 id="btitle">${esc(host.meeting_title)}</h1>
-      <p class="desc">Pick a time. You get an invite and a reminder by email.</p>
+      <p class="desc">Choose a time in your selected time zone. A confirmation email and optional reminders depend on provider setup.</p>
       <div class="meta">${I.clock}<span id="bdur">${lenLabel(dur)}</span></div>
       <div class="meta">${I.cal}<span class="tzchip">${esc(tzShort(host.timezone))}</span></div>
       ${host.meeting_location ? `<div class="meta">${/^https?:\/\//i.test(host.meeting_location) ? I.video : I.pin}<span>${esc(host.meeting_location)}</span></div>` : ""}
@@ -558,88 +689,206 @@ async function booking(slug) {
     <section class="book-main" id="bmain"></section>
   </div><p class="powered">Powered by <b>NahaLabs Bookings</b></p></div>`;
   const main = $("#bmain");
-  function stepPick() {
-    const vTz0 = visitorTz();
-    main.innerHTML = `<div class="slothead"><h2>Select a date and time</h2>${vTz0 !== host.timezone ? `<span class="tzchip">${esc(tzShort(vTz0))}</span>` : ""}</div>
-      ${host.durations.length > 1 ? `<div class="dur-row">${host.durations.map(d => `<button class="dur ${d === dur ? "on" : ""}" data-d="${d}">${lenLabel(d)}</button>`).join("")}</div>` : ""}
-      <div class="days" id="days">${days.map((d, i) => `<button class="day ${i === 0 ? "on" : ""}" data-i="${i}"><span>${DAYS[d.getDay()]}</span><b>${d.getDate()}</b></button>`).join("")}</div>
-      <div id="slots" class="slots"><div class="empty">Loading times…</div></div>`;
-    document.querySelectorAll(".dur").forEach(b => b.onclick = () => { dur = +b.dataset.d; $("#bdur").textContent = lenLabel(dur); document.querySelectorAll(".dur").forEach(x => x.classList.toggle("on", x === b)); load(days[curDay]); });
-    document.querySelectorAll(".day").forEach(b => b.onclick = () => { curDay = +b.dataset.i; document.querySelectorAll(".day").forEach(x => x.classList.toggle("on", x === b)); load(days[curDay]); });
-    load(days[curDay]);
-  }
-  let curDay = 0;
-  async function load(d) {
-    const ymd = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-    date = ymd;
-    const r = await api(`/api/u/${slug}/slots?date=${ymd}&duration=${dur}`);
-    const box = $("#slots");
-    if (!r.ok) { box.innerHTML = `<div class="empty">${esc(r.error || "Could not load times.")}</div>`; return; }
-    if (!r.slots || !r.slots.length) {
-      const dayLabel = (y) => { const d = new Date(y + "T12:00:00"); return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }); };
-      box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}. Checking the next open day...</div>`;
-      const base = new Date(ymd + "T12:00:00");
-      for (let i = 1; i <= 21; i++) {
-        const d = new Date(base); d.setDate(base.getDate() + i);
-        const y2 = d.toISOString().slice(0, 10);
-        const rr = await api(`/api/u/${slug}/slots?date=${y2}&duration=${dur}`);
-        if (rr.ok && rr.slots && rr.slots.length) {
-          box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}. Your next open day is ${dayLabel(y2)} at ${slotLabel(rr.slots[0], visitorTz(), rr.timezone)}.</div>`;
-          return;
-        }
-      }
-      box.innerHTML = `<div class="empty">No times on ${dayLabel(ymd)}, and nothing open in the next three weeks.</div>`;
-      return;
+
+  function clearTurnstile() {
+    turnstileToken = "";
+    if (turnstileWidget !== null && window.turnstile) {
+      try { window.turnstile.remove(turnstileWidget); } catch (e) { }
     }
-    const vt = visitorTz();
-    box.innerHTML = r.slots.map(s => `<button class="slot-btn" data-m="${s.start_min}">${slotLabel(s, vt, r.timezone)}</button>`).join("");
-    box.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { slot = +b.dataset.m; const s0 = r.slots.find(s => s.start_min === slot); stepForm(shortWhen(s0.ts, vt), tzShort(vt)); });
+    turnstileWidget = null;
   }
+
+  function stepPick() {
+    clearTurnstile();
+    const selectedTz = visitorTz();
+    days = guestDays(visibleDayCount, selectedTz);
+    curDay = Math.min(curDay, days.length - 1);
+    const zones = timeZoneOptions(selectedTz, host.timezone);
+    main.innerHTML = `<div class="slothead"><h2>Select a date and time</h2></div>
+      <div class="field guest-timezone"><label for="guesttz">Your time zone</label><select class="input" id="guesttz">${zones.map(zone => `<option value="${esc(zone)}" ${zone === selectedTz ? "selected" : ""}>${esc(zone)}</option>`).join("")}</select></div>
+      ${durations.length > 1 ? `<div class="dur-row">${durations.map(value => `<button type="button" class="dur ${Number(value) === dur ? "on" : ""}" data-d="${Number(value)}">${lenLabel(value)}</button>`).join("")}</div>` : ""}
+      <div class="days" id="days">${days.map((ymd, index) => { const label = civilDateLabel(ymd); return `<button type="button" class="day ${index === curDay ? "on" : ""}" data-i="${index}" aria-label="${esc(ymd)} ${esc(label.weekday)}"><span>${esc(label.weekday)} · ${esc(label.month)}</span><b>${label.day}</b></button>`; }).join("")}</div>
+      ${days.length < maxDateCount ? `<div class="date-more"><span class="note">Showing ${days.length} of up to ${maxDateCount} dates.</span><button type="button" class="btn btn-outline" id="more-days">Show later dates</button></div>` : ""}
+      <div id="slots" class="slots" aria-live="polite"><div class="empty">Loading times…</div></div>`;
+    $("#guesttz").onchange = event => {
+      setVisitorTz(event.target.value);
+      curDay = 0;
+      visibleDayCount = Math.min(14, maxDateCount);
+      stepPick();
+    };
+    const moreDaysButton = $("#more-days");
+    if (moreDaysButton) moreDaysButton.onclick = () => {
+      visibleDayCount = Math.min(maxDateCount, days.length + 14);
+      days = guestDays(visibleDayCount, visitorTz());
+      stepPick();
+    };
+    document.querySelectorAll(".dur").forEach(button => button.onclick = () => {
+      dur = Number(button.dataset.d);
+      $("#bdur").textContent = lenLabel(dur);
+      document.querySelectorAll(".dur").forEach(item => item.classList.toggle("on", item === button));
+      loadDay(days[curDay]);
+    });
+    document.querySelectorAll("#days .day").forEach(button => button.onclick = () => {
+      curDay = Number(button.dataset.i);
+      document.querySelectorAll("#days .day").forEach(item => item.classList.toggle("on", item === button));
+      loadDay(days[curDay]);
+    });
+    loadDay(days[curDay]);
+  }
+
+  async function loadDay(ymd) {
+    const requestId = ++loadSequence;
+    const box = $("#slots");
+    if (!box) return;
+    box.innerHTML = '<div class="empty">Loading times…</div>';
+    const zone = visitorTz();
+    try {
+      const query = new URLSearchParams({ date: ymd, duration: String(dur), timezone: zone });
+      const response = await api(`/api/u/${encodeURIComponent(slug)}/slots?${query}`);
+      if (requestId !== loadSequence || !$("#slots")) return;
+      const currentBox = $("#slots");
+      if (!response.ok) {
+        currentBox.innerHTML = `<div class="empty">${esc(response.error || "Could not load times. Please try again.")}</div>`;
+        return;
+      }
+      if (!response.slots || !response.slots.length) {
+        currentBox.innerHTML = `<div class="empty">${esc(response.error || `No times on ${civilDateLabel(ymd).weekday}, ${civilDateLabel(ymd).day} ${civilDateLabel(ymd).month} in ${tzLabel(zone)}. Try another date.`)}</div>`;
+        return;
+      }
+      currentBox.innerHTML = response.slots.map((item, index) => `<button type="button" class="slot-btn" data-slot="${index}">${esc(slotLabel(item, zone, response.timezone))}</button>`).join("");
+      currentBox.querySelectorAll("[data-slot]").forEach(button => button.onclick = () => {
+        selectedSlot = response.slots[Number(button.dataset.slot)];
+        stepForm(shortWhen(selectedSlot.ts, visitorTz()), tzShort(visitorTz()));
+      });
+    } catch (error) {
+      if (requestId === loadSequence && $("#slots")) $("#slots").innerHTML = '<div class="empty">Could not load times. Please try again.</div>';
+    }
+  }
+
   function stepForm(timeLabel, zoneLabel) {
+    clearTurnstile();
     main.innerHTML = `<h2>${esc(host.meeting_title)} · ${esc(timeLabel)} <span class="tzchip">${esc(zoneLabel)}</span></h2>
       <form id="bf" class="form-grid">
-        <div class="field"><label for="gn">Your name</label><input class="input" id="gn" required autocomplete="name"></div>
-        <div class="field"><label for="ge">Your email</label><input class="input" id="ge" type="email" required autocomplete="email"></div>
-        <div class="field"><label for="gt">Notes (optional)</label><textarea class="textarea" id="gt" rows="3" ></textarea></div>
+        <div class="field"><label for="gn">Your name</label><input class="input" id="gn" required autocomplete="name" maxlength="100"></div>
+        <div class="field"><label for="ge">Your email</label><input class="input" id="ge" type="email" required autocomplete="email" maxlength="254"></div>
+        <div class="field"><label for="gt">Notes (optional)</label><textarea class="textarea" id="gt" rows="3" maxlength="1000"></textarea><div class="note">Up to 1,000 characters.</div></div>
         <fieldset class="rem"><legend>Remind me</legend>
-          ${[[15, "15 min"], [30, "30 min"], [60, "1 hour"], [1440, "1 day"]].map(([v, l]) => `<label class="rem-opt"><input type="checkbox" name="rem" value="${v}" ${v === 60 ? "checked" : ""}> ${l}</label>`).join("")}
-          
+          ${[[15, "15 min"], [30, "30 min"], [60, "1 hour"], [1440, "1 day"]].map(([value, label]) => `<label class="rem-opt"><input type="checkbox" name="rem" value="${value}" ${value === 60 ? "checked" : ""}> ${label}</label>`).join("")}
           <div class="small" id="remsum" aria-live="polite" style="margin-top:6px"></div>
         </fieldset>
-        <div class="hp"><input id="cw" tabindex="-1" autocomplete="off"></div>
-        <div class="err" id="be" role="alert"></div>
-        <div style="display:flex;gap:10px;margin-top:6px"><button class="btn btn-outline" type="button" id="back">Back</button><button class="btn btn-dark" type="submit" style="flex:1">Confirm booking</button></div>
+        <div class="hp" aria-hidden="true"><label for="cw">Leave this field blank</label><input id="cw" tabindex="-1" autocomplete="off"></div>
+        ${turnstileRequired ? '<div class="turnstile-wrap"><div id="turnstile"></div><div class="note">Verification protects this booking form from automated abuse.</div></div>' : ""}
+        <div class="err" id="be" role="alert" aria-live="polite"></div>
+        <div style="display:flex;gap:10px;margin-top:6px"><button class="btn btn-outline" type="button" id="back">Back</button><button class="btn btn-dark" type="submit" id="bsubmit" style="flex:1">Confirm booking</button></div>
       </form>`;
     $("#back").onclick = stepPick;
+    const submitButton = $("#bsubmit");
+    const errorBox = $("#be");
     const remBoxes = [...document.querySelectorAll("#bf input[name=rem]")];
     const remSum = $("#remsum");
     const updateRemSum = () => {
-      const on = remBoxes.filter(x => x.checked).map(x => remLabel(Number(x.value)));
-      remSum.textContent = on.length ? `Reminder on: ${on.join(" and ")} before the meeting.` : "No reminder will be sent.";
+      const chosen = remBoxes.filter(item => item.checked).map(item => remLabel(Number(item.value)));
+      remSum.textContent = chosen.length
+        ? `Reminder scheduled for ${chosen.join(" and ")} before the meeting; delivery depends on email and scheduler configuration.`
+        : "No reminder is scheduled.";
     };
-    remBoxes.forEach(b => b.onchange = updateRemSum);
+    remBoxes.forEach(item => item.onchange = updateRemSum);
     updateRemSum();
-    $("#bf").onsubmit = async e => {
-      e.preventDefault();
-      const reminders = [...document.querySelectorAll("#bf input[name=rem]")].filter(x => x.checked).map(x => Number(x.value));
-      const r = await api(`/api/u/${slug}/book`, { date, duration: dur, start_min: slot, guest_name: $("#gn").value, guest_email: $("#ge").value, notes: $("#gt").value, reminders, guest_tz: visitorTz(), company_website: $("#cw").value });
-      if (!r.ok) { $("#be").textContent = r.error || "That time is no longer available."; return; }
-      stepBooked(r);
+
+    if (turnstileRequired) {
+      if (!config.turnstile_site_key) {
+        submitButton.disabled = true;
+        errorBox.textContent = "Booking verification is temporarily unavailable. Please try again later.";
+      } else {
+        waitForTurnstile().then(ready => {
+          if (!ready || !$("#turnstile")) {
+            errorBox.textContent = "Booking verification could not load. Check your connection and try again.";
+            submitButton.disabled = true;
+            return;
+          }
+          try {
+            turnstileWidget = window.turnstile.render("#turnstile", {
+              sitekey: config.turnstile_site_key,
+              action: "booking",
+              callback: token => { turnstileToken = token; submitButton.disabled = false; errorBox.textContent = ""; },
+              "expired-callback": () => { turnstileToken = ""; submitButton.disabled = true; },
+              "error-callback": () => { turnstileToken = ""; submitButton.disabled = true; errorBox.textContent = "Verification failed. Please retry the challenge."; },
+            });
+          } catch (error) {
+            submitButton.disabled = true;
+            errorBox.textContent = "Booking verification could not load. Please try again later.";
+          }
+        });
+      }
+    }
+
+    $("#bf").onsubmit = async event => {
+      event.preventDefault();
+      if (turnstileRequired && !turnstileToken) {
+        errorBox.textContent = "Complete the verification before confirming.";
+        return;
+      }
+      if (!selectedSlot) { errorBox.textContent = "Choose a time first."; return; }
+      const reminders = remBoxes.filter(item => item.checked).map(item => Number(item.value));
+      submitButton.disabled = true;
+      submitButton.textContent = "Booking…";
+      errorBox.textContent = "";
+      try {
+        const response = await api(`/api/u/${encodeURIComponent(slug)}/book`, {
+          date: selectedSlot.date, duration: dur, start_min: selectedSlot.start_min,
+          guest_name: $("#gn").value, guest_email: $("#ge").value, notes: $("#gt").value,
+          reminders, guest_tz: visitorTz(), turnstile_token: turnstileToken,
+          company_website: $("#cw").value,
+        });
+        if (!response.ok) {
+          errorBox.textContent = response.error || "That time is no longer available.";
+          submitButton.textContent = "Confirm booking";
+          if (turnstileRequired) {
+            turnstileToken = "";
+            try { if (turnstileWidget !== null) window.turnstile.reset(turnstileWidget); } catch (error) { submitButton.disabled = true; }
+            submitButton.disabled = true;
+          } else submitButton.disabled = false;
+          return;
+        }
+        stepBooked(response);
+      } catch (error) {
+        errorBox.textContent = "Could not reach the booking service. Please try again.";
+        submitButton.textContent = "Confirm booking";
+        submitButton.disabled = turnstileRequired;
+      }
     };
   }
-  function stepBooked(r) {
+
+  function stepBooked(response) {
+    clearTurnstile();
     window.scrollTo(0, 0);
-    const vt = visitorTz();
-    const rems = (r.reminders || []).map(remLabel);
-    const isUrl = /^https?:\/\//i.test(r.location || "");
+    const guestState = response.mail && response.mail.guest
+      ? "Your confirmation email was accepted for delivery."
+      : response.mail && response.mail.guest_queued
+        ? "Your booking is confirmed; the confirmation email is queued for retry."
+        : "Your booking is confirmed, but a confirmation email could not be queued. Use the links below to manage your booking and save the calendar file.";
+    const hostState = response.mail && response.mail.host
+      ? "A notification was accepted for delivery to the host."
+      : response.mail && response.mail.host_queued
+        ? "The host notification is queued for retry."
+        : "The host notification could not be queued.";
+    const reminderLabels = (response.reminders || []).map(remLabel);
+    const isUrl = /^https?:\/\//i.test(response.location || "");
     app.innerHTML = `<div class="book"><div class="booked">
       <div class="tick">${I.check}</div>
-      <h1>Booked.</h1>
-      <p class="when"><b>${esc(longWhen(r.start_ts, vt))}</b></p>
-      <p class="when">Invite sent.${rems.length ? " Reminder " + rems.join(" and ") + " before." : ""}</p>
-      ${r.location ? `<div class="detail"><div class="row">${isUrl ? I.video : I.pin}<span>${isUrl ? '<a href="' + esc(r.location) + '" target="_blank" rel="noopener">' + esc(r.location) + "</a>" : esc(r.location)}</span></div></div>` : ""}
+      <h1>Booking confirmed.</h1>
+      <p class="when"><b>${esc(fullWhen(response.start_ts, visitorTz()))}</b></p>
+      <div class="detail confirmation-status"><div>${esc(guestState)}</div><div class="small mut">${esc(hostState)}</div>
+        ${reminderLabels.length ? `<div class="small mut">Reminder scheduled: ${esc(reminderLabels.join(" and "))}. Delivery depends on the email provider and scheduler.</div>` : ""}
+      </div>
+      ${response.location ? `<div class="detail"><div class="row">${isUrl ? I.video : I.pin}<span>${isUrl ? '<a href="' + esc(response.location) + '" target="_blank" rel="noopener">' + esc(response.location) + "</a>" : esc(response.location)}</span></div></div>` : ""}
+      <div class="confirmation-actions">
+        <a class="btn btn-dark" href="${esc(response.calendar_url || "#")}">Add to calendar (.ics)</a>
+        <a class="btn btn-outline" href="${esc(response.manage_url || "#")}">Manage, reschedule or cancel</a>
+      </div>
     </div><p class="powered">Powered by <b>NahaLabs Bookings</b></p></div>`;
   }
+
   stepPick();
 }
 /* ---------- guest manages their own booking, from the link in their email ---------- */
@@ -654,6 +903,7 @@ async function manage(id) {
   }
   const bk = r.booking, host = r.host;
   const vt = visitorTz();
+  let rescheduleVisibleDayCount = 0, rescheduleLoadSequence = 0;
   function fmtWhen(ts, tz) {
     try { return new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: tz }).format(new Date(ts)); }
     catch (e) { return new Date(ts).toISOString(); }
@@ -682,6 +932,7 @@ async function manage(id) {
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn btn-dark" id="rs">Pick a new time</button>
         <button class="btn btn-outline" id="cn">Cancel booking</button>
+        <a class="btn btn-outline" href="${esc(bk.calendar_path || `/api/b/${bk.id}/calendar.ics`)}">Download calendar file</a>
       </div>`);
     $("#rs").onclick = () => pickView();
     $("#cn").onclick = () => {
@@ -690,38 +941,96 @@ async function manage(id) {
       $("#ck").onclick = () => summaryView("");
       $("#cy").onclick = async () => {
         $("#cy").textContent = "Cancelling…";
-        const c = await api("/api/b/" + encodeURIComponent(id) + "?t=" + encodeURIComponent(t), { action: "cancel" });
-        if (c.ok) summaryView("Cancelled.");
-        else { $("#cy").textContent = "Yes, cancel it"; toast(c.error || "Could not cancel. Try again."); }
+        const c = await api("/api/b/" + encodeURIComponent(id), { action: "cancel" });
+        if (c.ok) {
+          const state = c.mail && c.mail.guest;
+          summaryView(state === "accepted" ? "Cancelled. A cancellation email was accepted for delivery."
+            : state === "queued" ? "Cancelled. The cancellation email is queued for retry."
+            : "Cancelled. The cancellation email could not be queued.");
+        } else { $("#cy").textContent = "Yes, cancel it"; toast(c.error || "Could not cancel. Try again."); }
       };
     };
   }
   async function pickView() {
-    const today = new Date();
-    const days = [...Array(14)].map((_, i) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + i));
-    let curDay = 0;
-    shell(`<h2 style="font-size:16px;margin-bottom:12px">Pick a new time</h2>
-      <div class="days" id="days" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px">${days.map((d, i) => `<button class="day ${i === 0 ? "on" : ""}" data-i="${i}" style="min-width:52px"><span>${DAYS[d.getDay()]}</span><b>${d.getDate()}</b></button>`).join("")}</div>
-      <div id="slots" class="slots" style="margin-top:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px"><div class="empty">Loading times…</div></div>
+    const timezone = visitorTz();
+    const maxDaysAhead = Math.max(1, Math.min(730, Number(host.max_days_ahead) || 90));
+    const maxDateCount = maxDaysAhead + 1;
+    if (!rescheduleVisibleDayCount) rescheduleVisibleDayCount = Math.min(14, maxDateCount);
+    const days = guestDays(rescheduleVisibleDayCount, timezone);
+    let currentDay = 0;
+    shell(`<h2 style="font-size:16px;margin-bottom:6px">Pick a new time</h2>
+      <p class="note">Dates and times below are shown in ${esc(tzLabel(timezone))}.</p>
+      <div class="days" id="days" style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-top:12px">${days.map((ymd, index) => {
+        const label = civilDateLabel(ymd);
+        return `<button type="button" class="day ${index === 0 ? "on" : ""}" data-i="${index}" style="min-width:68px"><span>${esc(label.weekday)} · ${esc(label.month)}</span><b>${label.day}</b></button>`;
+      }).join("")}</div>
+      ${days.length < maxDateCount ? `<div class="date-more"><span class="note">Showing ${days.length} of up to ${maxDateCount} dates.</span><button type="button" class="btn btn-outline" id="more-manage-days">Show later dates</button></div>` : ""}
+      <div id="slots" class="slots" aria-live="polite" style="margin-top:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px"><div class="empty">Loading times…</div></div>
       <button class="btn btn-outline" id="back" style="margin-top:16px">Back</button>`);
+    const moreDaysButton = $("#more-manage-days");
+    if (moreDaysButton) moreDaysButton.onclick = () => {
+      rescheduleVisibleDayCount = Math.min(maxDateCount, days.length + 14);
+      pickView();
+    };
     $("#back").onclick = () => summaryView("");
-    document.querySelectorAll(".day").forEach(b => b.onclick = () => { curDay = +b.dataset.i; document.querySelectorAll(".day").forEach(x => x.classList.toggle("on", x === b)); loadDay(days[curDay]); });
-    async function loadDay(d) {
-      const ymd = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-      const s = await api(`/api/u/${host.slug}/slots?date=${ymd}&duration=${bk.duration}`);
+    document.querySelectorAll("#days .day").forEach(button => button.onclick = () => {
+      currentDay = Number(button.dataset.i);
+      document.querySelectorAll("#days .day").forEach(item => item.classList.toggle("on", item === button));
+      loadDay(days[currentDay]);
+    });
+
+    async function loadDay(ymd) {
+      const requestId = ++rescheduleLoadSequence;
       const box = $("#slots");
-      if (!s.ok) { box.innerHTML = `<div class="empty">${esc(s.error || "Could not load times.")}</div>`; return; }
-      if (!s.slots || !s.slots.length) { box.innerHTML = `<div class="empty">No times on this day.</div>`; return; }
-      box.innerHTML = s.slots.map(x => `<button class="slot-btn" data-m="${x.start_min}" data-d="${ymd}">${slotLabel(x, vt, host.timezone)}</button>`).join("");
-      box.querySelectorAll("[data-m]").forEach(b => b.onclick = async () => {
-        b.textContent = "Moving…";
-        const rr = await api("/api/b/" + encodeURIComponent(id) + "?t=" + encodeURIComponent(t), { action: "reschedule", date: b.dataset.d, start_min: +b.dataset.m });
-        if (rr.ok) { const fresh = await api("/api/b/" + encodeURIComponent(id) + "?t=" + encodeURIComponent(t)); if (fresh.ok) { Object.assign(bk, fresh.booking); return summaryView("Moved."); } return summaryView("Moved."); }
-        alert(rr.error || "Could not move the booking. Try another time."); b.textContent = slotLabel(s.slots.find(x => x.start_min === +b.dataset.m), vt, host.timezone);
-      });
+      if (!box) return;
+      box.innerHTML = '<div class="empty">Loading times…</div>';
+      try {
+        const query = new URLSearchParams({ date: ymd, duration: String(bk.duration), timezone });
+        const response = await api(`/api/u/${encodeURIComponent(host.slug)}/slots?${query}`);
+        if (requestId !== rescheduleLoadSequence || !$("#slots")) return;
+        const currentBox = $("#slots");
+        if (!response.ok) { currentBox.innerHTML = `<div class="empty">${esc(response.error || "Could not load times.")}</div>`; return; }
+        if (!response.slots || !response.slots.length) {
+          currentBox.innerHTML = `<div class="empty">${esc(response.error || `No times on ${ymd} in ${tzLabel(timezone)}.`)}</div>`;
+          return;
+        }
+        currentBox.innerHTML = response.slots.map((slot, index) => `<button type="button" class="slot-btn" data-slot="${index}">${esc(slotLabel(slot, timezone, host.timezone))}</button>`).join("");
+        currentBox.querySelectorAll("[data-slot]").forEach(button => button.onclick = async () => {
+          const choice = response.slots[Number(button.dataset.slot)];
+          button.textContent = "Moving…";
+          button.disabled = true;
+          try {
+            const moved = await api("/api/b/" + encodeURIComponent(id), {
+              action: "reschedule", date: choice.date, start_min: choice.start_min,
+            });
+            if (!moved.ok) {
+              toast(moved.error || "Could not move the booking. Try another time.");
+              button.textContent = slotLabel(choice, timezone, host.timezone);
+              button.disabled = false;
+              return;
+            }
+            const fresh = await api("/api/b/" + encodeURIComponent(id));
+            if (fresh.ok) Object.assign(bk, fresh.booking);
+            else Object.assign(bk, { date: moved.date, start_min: moved.start_min, start_ts: moved.start_ts, ics_sequence: moved.ics_sequence });
+            const delivery = moved.mail && moved.mail.guest;
+            const notice = moved.unchanged ? "This booking is already at that time."
+              : delivery === "accepted" ? "Moved. The updated invitation was accepted for delivery."
+              : delivery === "queued" ? "Moved. The updated invitation is queued for retry."
+              : "Moved. The updated invitation could not be queued.";
+            summaryView(notice);
+          } catch (error) {
+            toast("Could not reach the booking service. Please try again.");
+            button.textContent = slotLabel(choice, timezone, host.timezone);
+            button.disabled = false;
+          }
+        });
+      } catch (error) {
+        if (requestId === rescheduleLoadSequence && $("#slots")) $("#slots").innerHTML = '<div class="empty">Could not load times. Please try again.</div>';
+      }
     }
-    loadDay(days[curDay]);
+    loadDay(days[currentDay]);
   }
+
   summaryView("");
 }
 route();
